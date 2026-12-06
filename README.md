@@ -165,12 +165,34 @@ auth:
   bypass_token: "your-long-random-token-here"
 ```
 
-Your SSO system redirects users to:
-```
-http://yourserver:8989/auth/bypass?token=<token>
+Clients pass it in the `X-Webux-Token` request header and act as user `sso`. Because it is one shared value, you can deploy the same token to a whole fleet and enrol every server in Webux Vanguard with it.
+
+- **Stored hashed.** Webux keeps only `sha256:<hex>` in its settings, and `GET /api/settings/auth` reports whether a token is set, never its value. Older plaintext values are hashed on startup. `config.yaml` and `WEBUX_BYPASS_TOKEN` also accept the hashed form, so fleet configs need not contain the token:
+  ```yaml
+  auth:
+    bypass_token: "sha256:<output of: printf %s \"$TOKEN\" | sha256sum>"
+    bypass_scope: action    # optional: full (default), admin, action or read
+  ```
+- **Optional scope.** `bypass_scope` (or `WEBUX_BYPASS_SCOPE`, or Settings) limits it to the same `admin` / `action` / `read` rules as service tokens below. `full` keeps the old unrestricted behaviour.
+- **No session per API request.** API clients get no cookie and no session row. Browsers behind an SSO proxy get one session cookie, minted only when they don't already hold a valid one.
+- **Audit.** Each request is logged as `user=sso via=bypass scope=… actor=…`, where `actor` comes from the optional `X-Webux-Actor` header.
+- Changes made in Settings apply immediately. Values in `config.yaml` or env override Settings.
+
+### Service tokens (machine clients)
+
+For fleet managers such as Webux Vanguard, scripts and monitoring, create a **service token** in Settings → Service tokens (or `POST /api/tokens` with `{"name":"vanguard","scope":"read","expires_in_days":90}`). The token (`wxt_…`) is shown once; only its SHA-256 hash is stored.
+
+```bash
+curl -H "Authorization: Bearer wxt_..." -H "X-Webux-Actor: alice" https://yourserver:8989/api/system/info
 ```
 
-Webux issues a real JWT session and redirects to the dashboard. The token can also be passed as an `X-Webux-Token` HTTP header for API access.
+| Scope | Allows |
+|---|---|
+| `read` | `GET` on the API and the `/ws` event stream, except file contents, databases, AI, settings and terminal |
+| `action` | `read`, plus service and container actions, package upgrade / update-cache / flatpak update, Puppet run/enable/disable, hardening and performance refresh, user lock/unlock |
+| `admin` | Every route except settings, token management and the terminal. Root-equivalent (health checks, cron, files and Ansible run commands) |
+
+Service token requests do not create sessions or cookies. Every request is audit-logged as `user=token:<name>` with the token id, scope, and the operator named in the optional `X-Webux-Actor` header. Revoke a token in Settings or with `DELETE /api/tokens/{id}`; it stops working immediately. `GET /api/version` reports the build version, API version and supported features.
 
 ---
 
@@ -361,7 +383,8 @@ Settings editable in the UI (persisted to SQLite):
 - Web UI port
 - Ansible playbook directory and inventory file
 - Puppet config directory
-- SSO bypass token
+- SSO bypass token (write-only)
+- Service tokens (create, list, revoke)
 - AI provider (Ollama URL, model, API keys)
 - Terminal shell override and quick commands
 - Health check definitions (shell commands, labels, enable/disable)
@@ -429,7 +452,7 @@ Without the PAM build tag, Webux reads `/etc/shadow` directly using `crypt(3)` �
 - Webux requires root (or equivalent) to access `/etc/shadow`, manage services, run LVM commands, and read `/proc`. Run it as root or with appropriate capabilities.
 - Webux always runs HTTPS. A self-signed ECDSA certificate is auto-generated on first run (stored in `data_dir`, valid 2 years, includes all interface IPs as SANs). Set `tls_cert_file` and `tls_key_file` in config to use your own certificate.
 - The JWT secret is stored in SQLite. Back up `/var/lib/webux/webux.db` to preserve sessions across reinstalls.
-- The SSO bypass token grants full admin access — treat it like a root password.
+- The SSO bypass token grants full admin access — treat it like a root password. For machine clients, prefer a scoped service token.
 - All API endpoints (except `/auth/login` and static assets) require a valid JWT. WebSocket connections are also gated.
 - No data is sent to external services unless you configure an AI provider API key.
 

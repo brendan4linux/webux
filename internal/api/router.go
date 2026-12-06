@@ -25,7 +25,18 @@ type RouterConfig struct {
 	HostInfo *system.HostInfo
 	WebFS    fs.FS
 	AuthMgr  *auth.Manager
+	Build    BuildInfo
 }
+
+// BuildInfo identifies the running Webux binary (set via -ldflags in main).
+type BuildInfo struct {
+	Version string `json:"version"`
+	Commit  string `json:"commit"`
+	Date    string `json:"date"`
+}
+
+// APIVersion is bumped when the HTTP API changes in a way clients must detect.
+const APIVersion = 1
 
 func writeJSON(w http.ResponseWriter, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
@@ -70,6 +81,25 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	r.Get("/auth/whoami", authH.WhoAmI)
 
 	r.Route("/api", func(r chi.Router) {
+		// Version — lets fleet managers (e.g. Vanguard) detect what a node supports
+		r.Get("/version", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, map[string]interface{}{
+				"name":         "webux",
+				"version":      cfg.Build.Version,
+				"commit":       cfg.Build.Commit,
+				"build_date":   cfg.Build.Date,
+				"api_version":  APIVersion,
+				"features":     []string{"service_tokens", "bypass_scope", "hashed_bypass_token"},
+				"token_scopes": []string{string(auth.ScopeRead), string(auth.ScopeAction), string(auth.ScopeAdmin)},
+			})
+		})
+
+		// Scoped service tokens — management is human/bypass only (tokens are denied by scope policy)
+		tokH := handlers.NewTokensHandler(cfg.AuthMgr.Tokens())
+		r.Get("/tokens", tokH.List)
+		r.Post("/tokens", tokH.Create)
+		r.Delete("/tokens/{id}", tokH.Revoke)
+
 		// System
 		sysH := handlers.NewSystemHandler(cfg.HostInfo)
 		r.Get("/system/info", sysH.Info)
@@ -270,16 +300,73 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			}
 			writeJSON(w, map[string]interface{}{"ok": true})
 		})
+		// The bypass token is write-only: GET reports whether one is set, never its value.
 		r.Get("/settings/auth", func(w http.ResponseWriter, r *http.Request) {
-			var token string
-			cfg.DB.QueryRow("SELECT value FROM webux_settings WHERE key='auth.bypass_token'").Scan(&token)
-			writeJSON(w, map[string]interface{}{"bypass_token": token})
+			set, scope := cfg.AuthMgr.BypassStatus()
+			tokenSource, scopeSource := bypassSources(cfg)
+			if !set {
+				tokenSource = ""
+			}
+			writeJSON(w, map[string]interface{}{
+				"bypass_token_set":    set,
+				"bypass_token_source": tokenSource, // "config" (config.yaml/env), "settings" or ""
+				"bypass_scope":        scope,
+				"bypass_scope_source": scopeSource,
+			})
 		})
+		// Body (all optional): {"bypass_token":"<plaintext or sha256:hex>"}, {"clear":true},
+		// {"bypass_scope":"full|admin|action|read"}. Applies immediately.
 		r.Put("/settings/auth", func(w http.ResponseWriter, r *http.Request) {
-			var body struct{ BypassToken string `json:"bypass_token"` }
-			json.NewDecoder(r.Body).Decode(&body)
-			cfg.DB.Exec(`INSERT INTO webux_settings (key,value) VALUES ('auth.bypass_token',?)
-				ON CONFLICT(key) DO UPDATE SET value=excluded.value`, body.BypassToken)
+			var body struct {
+				BypassToken *string `json:"bypass_token"`
+				Clear       bool    `json:"clear"`
+				BypassScope *string `json:"bypass_scope"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, `{"error":"invalid body"}`, http.StatusBadRequest)
+				return
+			}
+			tokenSource, scopeSource := bypassSources(cfg)
+			fail := func(msg string) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				json.NewEncoder(w).Encode(map[string]string{"error": msg})
+			}
+			if (body.Clear || body.BypassToken != nil) && tokenSource == "config" {
+				fail("the bypass token is set in config.yaml or WEBUX_BYPASS_TOKEN; change it there")
+				return
+			}
+			if body.BypassScope != nil && scopeSource == "config" {
+				fail("the bypass scope is set in config.yaml or WEBUX_BYPASS_SCOPE; change it there")
+				return
+			}
+			if body.BypassScope != nil {
+				sc, err := auth.ParseBypassScope(*body.BypassScope)
+				if err != nil {
+					fail(err.Error())
+					return
+				}
+				saveSetting(cfg.DB, "auth.bypass_scope", string(sc))
+			}
+			if body.Clear {
+				saveSetting(cfg.DB, "auth.bypass_token", "")
+			} else if body.BypassToken != nil {
+				v := strings.TrimSpace(*body.BypassToken)
+				if !strings.HasPrefix(strings.ToLower(v), auth.BypassHashPrefix) && len(v) < auth.MinBypassTokenLen {
+					fail("bypass token must be at least 32 characters")
+					return
+				}
+				norm, err := auth.NormalizeBypassToken(v)
+				if err != nil {
+					fail(err.Error())
+					return
+				}
+				saveSetting(cfg.DB, "auth.bypass_token", norm)
+			}
+			if err := cfg.AuthMgr.SetBypass(effectiveBypass(cfg)); err != nil {
+				fail(err.Error())
+				return
+			}
 			writeJSON(w, map[string]interface{}{"ok": true})
 		})
 
@@ -323,4 +410,37 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	})
 
 	return r
+}
+
+func saveSetting(db *sql.DB, key, value string) {
+	db.Exec(`INSERT INTO webux_settings (key,value) VALUES (?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+}
+
+// bypassSources reports where the bypass token and scope come from:
+// "config" when config.yaml/env sets them (they override Settings), else "settings".
+func bypassSources(cfg RouterConfig) (token, scope string) {
+	token, scope = "settings", "settings"
+	if cfg.Config != nil && cfg.Config.Auth.BypassToken != "" {
+		token = "config"
+	}
+	if cfg.Config != nil && cfg.Config.Auth.BypassScope != "" {
+		scope = "config"
+	}
+	return
+}
+
+// effectiveBypass returns the bypass token and scope that should be active now.
+func effectiveBypass(cfg RouterConfig) (string, string) {
+	var token, scope string
+	if cfg.Config != nil {
+		token, scope = cfg.Config.Auth.BypassToken, cfg.Config.Auth.BypassScope
+	}
+	if token == "" {
+		cfg.DB.QueryRow("SELECT value FROM webux_settings WHERE key='auth.bypass_token'").Scan(&token)
+	}
+	if scope == "" {
+		cfg.DB.QueryRow("SELECT value FROM webux_settings WHERE key='auth.bypass_scope'").Scan(&scope)
+	}
+	return token, scope
 }
