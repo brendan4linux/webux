@@ -25,7 +25,18 @@ type RouterConfig struct {
 	HostInfo *system.HostInfo
 	WebFS    fs.FS
 	AuthMgr  *auth.Manager
+	Build    BuildInfo
 }
+
+// BuildInfo identifies the running Webux binary (set via -ldflags in main).
+type BuildInfo struct {
+	Version string `json:"version"`
+	Commit  string `json:"commit"`
+	Date    string `json:"date"`
+}
+
+// APIVersion is bumped when the HTTP API changes in a way clients must detect.
+const APIVersion = 1
 
 func writeJSON(w http.ResponseWriter, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
@@ -70,6 +81,25 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	r.Get("/auth/whoami", authH.WhoAmI)
 
 	r.Route("/api", func(r chi.Router) {
+		// Version — lets fleet managers (e.g. Vanguard) detect what a node supports
+		r.Get("/version", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, map[string]interface{}{
+				"name":         "webux",
+				"version":      cfg.Build.Version,
+				"commit":       cfg.Build.Commit,
+				"build_date":   cfg.Build.Date,
+				"api_version":  APIVersion,
+				"features":     []string{"service_tokens"},
+				"token_scopes": []string{string(auth.ScopeRead), string(auth.ScopeAction), string(auth.ScopeAdmin)},
+			})
+		})
+
+		// Scoped service tokens — management is human/bypass only (tokens are denied by scope policy)
+		tokH := handlers.NewTokensHandler(cfg.AuthMgr.Tokens())
+		r.Get("/tokens", tokH.List)
+		r.Post("/tokens", tokH.Create)
+		r.Delete("/tokens/{id}", tokH.Revoke)
+
 		// System
 		sysH := handlers.NewSystemHandler(cfg.HostInfo)
 		r.Get("/system/info", sysH.Info)
@@ -270,17 +300,45 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			}
 			writeJSON(w, map[string]interface{}{"ok": true})
 		})
+		// The bypass token is write-only: GET reports whether one is set, never its value.
 		r.Get("/settings/auth", func(w http.ResponseWriter, r *http.Request) {
-			var token string
-			cfg.DB.QueryRow("SELECT value FROM webux_settings WHERE key='auth.bypass_token'").Scan(&token)
-			writeJSON(w, map[string]interface{}{"bypass_token": token})
+			var stored string
+			cfg.DB.QueryRow("SELECT value FROM webux_settings WHERE key='auth.bypass_token'").Scan(&stored)
+			source := ""
+			if cfg.Config != nil && cfg.Config.Auth.BypassToken != "" {
+				source = "config" // config.yaml or WEBUX_BYPASS_TOKEN; overrides the Settings value
+			} else if stored != "" {
+				source = "settings"
+			}
+			writeJSON(w, map[string]interface{}{
+				"bypass_token_set":    source != "",
+				"bypass_token_source": source,
+			})
 		})
+		// Body: {"bypass_token":"<new value>"} to set, or {"clear":true} to remove.
+		// Takes effect on restart, as before.
 		r.Put("/settings/auth", func(w http.ResponseWriter, r *http.Request) {
-			var body struct{ BypassToken string `json:"bypass_token"` }
-			json.NewDecoder(r.Body).Decode(&body)
+			var body struct {
+				BypassToken string `json:"bypass_token"`
+				Clear       bool   `json:"clear"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, `{"error":"invalid body"}`, http.StatusBadRequest)
+				return
+			}
+			value := body.BypassToken
+			if body.Clear {
+				value = ""
+			} else if len(value) < 32 {
+				http.Error(w, `{"error":"bypass token must be at least 32 characters"}`, http.StatusBadRequest)
+				return
+			} else if strings.HasPrefix(value, auth.TokenPrefix) {
+				http.Error(w, `{"error":"bypass token must not start with wxt_"}`, http.StatusBadRequest)
+				return
+			}
 			cfg.DB.Exec(`INSERT INTO webux_settings (key,value) VALUES ('auth.bypass_token',?)
-				ON CONFLICT(key) DO UPDATE SET value=excluded.value`, body.BypassToken)
-			writeJSON(w, map[string]interface{}{"ok": true})
+				ON CONFLICT(key) DO UPDATE SET value=excluded.value`, value)
+			writeJSON(w, map[string]interface{}{"ok": true, "restart_required": true})
 		})
 
 		// Logs

@@ -141,6 +141,7 @@ func main() {
 		HostInfo: hostInfo,
 		WebFS:    webDist,
 		AuthMgr:  authMgr,
+		Build:    api.BuildInfo{Version: version, Commit: commit, Date: date},
 	})
 
 	// TLS — load provided cert/key or auto-generate self-signed

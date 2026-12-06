@@ -165,12 +165,23 @@ auth:
   bypass_token: "your-long-random-token-here"
 ```
 
-Your SSO system redirects users to:
-```
-http://yourserver:8989/auth/bypass?token=<token>
+Your SSO proxy passes it in the `X-Webux-Token` request header; Webux then issues a JWT session cookie as user `sso`. The bypass token has full access. The Settings page and `GET /api/settings/auth` only report whether one is set, never its value. Changes made in Settings take effect after a restart.
+
+### Service tokens (machine clients)
+
+For fleet managers such as Webux Vanguard, scripts and monitoring, create a **service token** in Settings → Service tokens (or `POST /api/tokens` with `{"name":"vanguard","scope":"read","expires_in_days":90}`). The token (`wxt_…`) is shown once; only its SHA-256 hash is stored.
+
+```bash
+curl -H "Authorization: Bearer wxt_..." -H "X-Webux-Actor: alice" https://yourserver:8989/api/system/info
 ```
 
-Webux issues a real JWT session and redirects to the dashboard. The token can also be passed as an `X-Webux-Token` HTTP header for API access.
+| Scope | Allows |
+|---|---|
+| `read` | `GET` on the API and the `/ws` event stream, except file contents, databases, AI, settings and terminal |
+| `action` | `read`, plus service and container actions, package upgrade / update-cache / flatpak update, Puppet run/enable/disable, hardening and performance refresh, user lock/unlock |
+| `admin` | Every route except settings, token management and the terminal. Root-equivalent (health checks, cron, files and Ansible run commands) |
+
+Service token requests do not create sessions or cookies. Every request is audit-logged as `user=token:<name>` with the token id, scope, and the operator named in the optional `X-Webux-Actor` header. Revoke a token in Settings or with `DELETE /api/tokens/{id}`; it stops working immediately. `GET /api/version` reports the build version, API version and supported features.
 
 ---
 
@@ -361,7 +372,8 @@ Settings editable in the UI (persisted to SQLite):
 - Web UI port
 - Ansible playbook directory and inventory file
 - Puppet config directory
-- SSO bypass token
+- SSO bypass token (write-only)
+- Service tokens (create, list, revoke)
 - AI provider (Ollama URL, model, API keys)
 - Terminal shell override and quick commands
 - Health check definitions (shell commands, labels, enable/disable)
@@ -429,7 +441,7 @@ Without the PAM build tag, Webux reads `/etc/shadow` directly using `crypt(3)` �
 - Webux requires root (or equivalent) to access `/etc/shadow`, manage services, run LVM commands, and read `/proc`. Run it as root or with appropriate capabilities.
 - Webux always runs HTTPS. A self-signed ECDSA certificate is auto-generated on first run (stored in `data_dir`, valid 2 years, includes all interface IPs as SANs). Set `tls_cert_file` and `tls_key_file` in config to use your own certificate.
 - The JWT secret is stored in SQLite. Back up `/var/lib/webux/webux.db` to preserve sessions across reinstalls.
-- The SSO bypass token grants full admin access — treat it like a root password.
+- The SSO bypass token grants full admin access — treat it like a root password. For machine clients, prefer a scoped service token.
 - All API endpoints (except `/auth/login` and static assets) require a valid JWT. WebSocket connections are also gated.
 - No data is sent to external services unless you configure an AI provider API key.
 

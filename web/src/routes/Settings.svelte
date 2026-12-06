@@ -15,8 +15,20 @@
   // Puppet
   let puppetConfDir = $state('/etc/puppetlabs/puppet');
   // Auth
-  let bypassToken = $state('');
-  let showBypassToken = $state(false);
+  let bypassSet = $state(false);
+  let bypassSource = $state('');
+  let newBypassToken = $state('');   // shown once, only after Generate
+  let bypassMsg = $state('');
+
+  // Service tokens (scoped, hashed; plaintext shown once at creation)
+  let tokens: any[] = $state([]);
+  let tokName = $state('vanguard');
+  let tokScope = $state('read');
+  let tokExpiry = $state(90);
+  let tokCreating = $state(false);
+  let tokError = $state('');
+  let createdToken = $state('');
+  let showRevoked = $state(false);
   let whoami = $state<any>(null);
 
   // Health checks
@@ -40,7 +52,8 @@
       whoami = whoRes;
       if (ansRes) { ansibleDir = ansRes.playbook_dir ?? '/etc/ansible'; ansibleInventory = ansRes.inventory ?? '/etc/ansible/hosts'; }
       if (portRes?.port) port = portRes.port;
-      if (bypassRes) bypassToken = bypassRes.bypass_token ?? '';
+      if (bypassRes) { bypassSet = !!bypassRes.bypass_token_set; bypassSource = bypassRes.bypass_token_source ?? ''; }
+      await loadTokens();
       if (hcRes?.checks) healthChecks = hcRes.checks;
     } catch(e: any) { error = e.message; }
     finally { loading = false; }
@@ -52,7 +65,6 @@
       await Promise.all([
         api.put('/api/ansible/settings', { playbook_dir: ansibleDir, inventory: ansibleInventory }),
         api.put('/api/settings/server', { port }),
-        api.put('/api/settings/auth', { bypass_token: bypassToken }),
       ]);
       saved = true;
       setTimeout(() => saved = false, 3000);
@@ -98,8 +110,63 @@
   function generateToken() {
     const arr = new Uint8Array(32);
     crypto.getRandomValues(arr);
-    bypassToken = Array.from(arr).map(b => b.toString(16).padStart(2, '0')).join('');
+    newBypassToken = Array.from(arr).map(b => b.toString(16).padStart(2, '0')).join('');
+    bypassMsg = '';
   }
+
+  async function saveBypass() {
+    bypassMsg = ''; error = '';
+    try {
+      await api.put('/api/settings/auth', { bypass_token: newBypassToken });
+      bypassSet = true; if (!bypassSource) bypassSource = 'settings';
+      bypassMsg = 'Saved. Copy the token now; it will not be shown again. Restart Webux to apply.';
+    } catch(e: any) { error = e.message; }
+  }
+
+  async function clearBypass() {
+    if (!confirm('Remove the SSO bypass token? Clients using it will stop working after restart.')) return;
+    error = '';
+    try {
+      await api.put('/api/settings/auth', { clear: true });
+      newBypassToken = '';
+      if (bypassSource === 'settings') { bypassSet = false; bypassSource = ''; }
+      bypassMsg = 'Cleared. Restart Webux to apply.';
+    } catch(e: any) { error = e.message; }
+  }
+
+  async function loadTokens() {
+    const res = await fetch('/api/tokens').then(r => r.ok ? r.json() : null).catch(() => null);
+    tokens = res?.tokens ?? [];
+  }
+
+  async function createServiceToken() {
+    tokCreating = true; tokError = ''; createdToken = '';
+    try {
+      const res = await api.post<any>('/api/tokens', { name: tokName.trim(), scope: tokScope, expires_in_days: Number(tokExpiry) || 0 });
+      createdToken = res.token;
+      await loadTokens();
+    } catch(e: any) {
+      try { tokError = JSON.parse(e.message).error; } catch { tokError = e.message; }
+    } finally { tokCreating = false; }
+  }
+
+  async function revokeServiceToken(t: any) {
+    if (!confirm(`Revoke token "${t.name}"? Clients using it will be rejected immediately.`)) return;
+    tokError = '';
+    try { await api.delete(`/api/tokens/${t.id}`); await loadTokens(); }
+    catch(e: any) { tokError = e.message; }
+  }
+
+  function copyText(text: string) {
+    navigator.clipboard?.writeText(text);
+  }
+
+  function fmtDate(d: string | null) {
+    return d ? new Date(d).toLocaleString() : '—';
+  }
+
+  const scopeBadge: Record<string, string> = { read: 'badge-blue', action: 'badge-yellow', admin: 'badge-red' };
+  let visibleTokens = $derived(showRevoked ? tokens : tokens.filter(t => !t.revoked_at));
 
   async function logout() {
     await fetch('/auth/logout', { method: 'POST' });
@@ -176,24 +243,117 @@
       </div>
       <div class="form-grid" style="margin-top:1rem">
         <div class="form-row" style="grid-column:1/-1">
-          <label for="bypass-token">SSO bypass token</label>
-          <div style="display:flex;gap:0.5rem">
-            <input id="bypass-token" class="search-input mono" style="flex:1"
-              type={showBypassToken ? 'text' : 'password'}
-              bind:value={bypassToken}
-              placeholder="Leave blank to disable" />
-            <button class="btn btn-ghost" onclick={() => showBypassToken = !showBypassToken}>{showBypassToken ? 'Hide' : 'Show'}</button>
-            <button class="btn btn-ghost" onclick={generateToken}>Generate</button>
+          <label for="bypass-token">SSO bypass token <span class="field-hint">(full access; for SSO proxies. Prefer a service token for machine clients.)</span></label>
+          <div class="auth-info" style="padding:0.5rem 0.75rem">
+            {#if bypassSet}
+              <span class="badge badge-green">Set</span>
+              <span style="font-size:0.78rem;color:var(--text-secondary)">
+                {bypassSource === 'config' ? 'From config.yaml or WEBUX_BYPASS_TOKEN (overrides this page)' : 'Stored in Webux settings'} · value is write-only
+              </span>
+            {:else}
+              <span class="badge badge-gray">Not set</span>
+              <span style="font-size:0.78rem;color:var(--text-secondary)">Bypass is disabled</span>
+            {/if}
           </div>
-          {#if bypassToken}
-            <div class="field-hint">
-              Send header: <code class="mono" style="font-size:0.68rem">X-Webux-Token: {bypassToken}</code>
+          {#if newBypassToken}
+            <div style="display:flex;gap:0.5rem;margin-top:0.5rem">
+              <input id="bypass-token" class="search-input mono" style="flex:1" readonly value={newBypassToken} />
+              <button class="btn btn-ghost" onclick={() => copyText(newBypassToken)}>Copy</button>
+              <button class="btn btn-primary" onclick={saveBypass}>Save token</button>
             </div>
-          {:else}
-            <span class="field-hint">Your SSO system must pass the token via the <code class="mono">X-Webux-Token</code> request header</span>
           {/if}
+          <div style="display:flex;gap:0.5rem;margin-top:0.5rem">
+            <button class="btn btn-ghost" onclick={generateToken}>{bypassSet ? 'Generate replacement' : 'Generate'}</button>
+            {#if bypassSet && bypassSource === 'settings'}
+              <button class="btn btn-ghost" style="color:var(--red)" onclick={clearBypass}>Clear</button>
+            {/if}
+          </div>
+          {#if bypassMsg}<span class="field-hint">{bypassMsg}</span>{/if}
+          <span class="field-hint">Clients send it in the <code class="mono">X-Webux-Token</code> request header</span>
         </div>
       </div>
+    </div>
+
+    <!-- Service tokens -->
+    <div class="card settings-section">
+      <h2 class="section-title">Service tokens</h2>
+      <div style="font-size:0.75rem;color:var(--text-tertiary);margin-bottom:0.75rem">
+        Scoped API tokens for machine clients such as Webux Vanguard. Send as
+        <code class="mono">Authorization: Bearer wxt_…</code>; optionally name the operator with
+        <code class="mono">X-Webux-Actor</code> for the audit log. Only a hash is stored.
+        <br /><strong>read</strong>: view-only API and event stream (no file contents, databases or settings).
+        <strong>action</strong>: read plus service/container actions, package upgrades, Puppet runs, user lock/unlock.
+        <strong>admin</strong>: everything except settings, tokens and terminal; root-equivalent.
+      </div>
+
+      {#if tokError}<div class="alert alert-error" style="margin-bottom:0.75rem">{tokError}</div>{/if}
+
+      {#if createdToken}
+        <div class="alert alert-info new-token">
+          <div style="font-size:0.78rem;margin-bottom:0.4rem">Copy this token now. It will not be shown again.</div>
+          <div style="display:flex;gap:0.5rem">
+            <input class="search-input mono" style="flex:1" readonly value={createdToken} />
+            <button class="btn btn-ghost" onclick={() => copyText(createdToken)}>Copy</button>
+            <button class="btn btn-ghost" onclick={() => createdToken = ''}>Done</button>
+          </div>
+        </div>
+      {/if}
+
+      <div class="token-form">
+        <div class="form-row">
+          <label for="tok-name">Name</label>
+          <input id="tok-name" class="search-input mono" bind:value={tokName} placeholder="vanguard" />
+        </div>
+        <div class="form-row">
+          <label for="tok-scope">Scope</label>
+          <select id="tok-scope" class="search-input" bind:value={tokScope}>
+            <option value="read">read</option>
+            <option value="action">action</option>
+            <option value="admin">admin</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label for="tok-exp">Expires (days, 0 = never)</label>
+          <input id="tok-exp" class="search-input mono" type="number" min="0" max="3650" bind:value={tokExpiry} />
+        </div>
+        <button class="btn btn-primary" onclick={createServiceToken} disabled={tokCreating || !tokName.trim()}>
+          {tokCreating ? 'Creating…' : 'Create token'}
+        </button>
+      </div>
+
+      {#if visibleTokens.length}
+        <table class="data-table" style="margin-top:0.875rem">
+          <thead>
+            <tr><th>Name</th><th>Scope</th><th>ID</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr>
+          </thead>
+          <tbody>
+            {#each visibleTokens as t (t.id)}
+              <tr class:revoked={t.revoked_at}>
+                <td class="mono">{t.name}</td>
+                <td><span class="badge {scopeBadge[t.scope] ?? 'badge-gray'}">{t.scope}</span></td>
+                <td class="mono" style="color:var(--text-tertiary)">{t.id}</td>
+                <td title={t.created_by ? `by ${t.created_by}` : ''}>{fmtDate(t.created_at)}</td>
+                <td>{t.expires_at ? fmtDate(t.expires_at) : 'never'}</td>
+                <td title={t.last_used_ip}>{fmtDate(t.last_used_at)}</td>
+                <td style="text-align:right">
+                  {#if t.revoked_at}
+                    <span class="badge badge-gray">revoked</span>
+                  {:else}
+                    <button class="btn btn-ghost" style="font-size:0.7rem;color:var(--red)" onclick={() => revokeServiceToken(t)}>Revoke</button>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {:else}
+        <div class="field-hint" style="margin-top:0.75rem">No active service tokens.</div>
+      {/if}
+      {#if tokens.some(t => t.revoked_at)}
+        <label class="toggle-label" style="margin-top:0.5rem;font-size:0.75rem;color:var(--text-tertiary)">
+          <input type="checkbox" bind:checked={showRevoked} /> Show revoked
+        </label>
+      {/if}
     </div>
 
     <!-- Health Checks -->
@@ -336,5 +496,8 @@
 .check-editor-info { display: flex; flex-direction: column; gap: 2px; flex: 1; }
 .check-editor-actions { display: flex; gap: 0.25rem; flex-shrink: 0; }
 .check-editor-form { border-top: 1px solid var(--border-subtle); padding: 0.75rem; display: flex; flex-direction: column; gap: 0.625rem; background: var(--bg-base); }
+.token-form { display: grid; grid-template-columns: 1.4fr 1fr 1fr auto; gap: 0.75rem; align-items: end; }
+.new-token { margin-bottom: 0.75rem; }
+tr.revoked { opacity: 0.5; }
 .add-check-form { margin-top: 0.75rem; background: var(--bg-raised); border-radius: var(--r-md); padding: 1rem; border: 1px solid var(--border-default); }
 </style>

@@ -46,7 +46,15 @@ type Claims struct {
 	JTI       string `json:"jti"` // session ID — used for server-side revocation
 	IssuedAt  int64  `json:"iat"`
 	ExpiresAt int64  `json:"exp"`
+
+	// Set only for service-token requests; never serialised into a JWT.
+	TokenID string `json:"-"`
+	Scope   Scope  `json:"-"`
+	Actor   string `json:"-"` // operator named by the client in X-Webux-Actor
 }
+
+// IsServiceToken reports whether the request was authenticated by a service token.
+func (c *Claims) IsServiceToken() bool { return c != nil && c.TokenID != "" }
 
 // ManagerConfig configures the auth Manager.
 type ManagerConfig struct {
@@ -62,6 +70,7 @@ type Manager struct {
 	bypassToken  string
 	db           *sql.DB
 	allowedUsers map[string]bool
+	tokens       *TokenStore
 }
 
 // NewManager creates an auth manager.
@@ -75,12 +84,80 @@ func NewManager(cfg ManagerConfig) *Manager {
 	for _, u := range cfg.AllowedUsers {
 		allowed[u] = true
 	}
-	return &Manager{
+	m := &Manager{
 		jwtSecret:    cfg.JWTSecret,
 		bypassToken:  cfg.BypassToken,
 		db:           cfg.DB,
 		allowedUsers: allowed,
 	}
+	if cfg.DB != nil {
+		m.tokens = NewTokenStore(cfg.DB)
+	}
+	return m
+}
+
+// Tokens returns the service token store, or nil when no database is configured.
+func (m *Manager) Tokens() *TokenStore { return m.tokens }
+
+// serviceTokenFromRequest returns a wxt_ token from the Authorization header
+// or the X-Webux-Token header, or "" if none is present.
+func serviceTokenFromRequest(r *http.Request) string {
+	if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer "+TokenPrefix) {
+		return strings.TrimPrefix(a, "Bearer ")
+	}
+	if t := r.Header.Get("X-Webux-Token"); strings.HasPrefix(t, TokenPrefix) {
+		return t
+	}
+	return ""
+}
+
+// serveServiceToken authenticates and authorises a service-token request.
+// It never issues a JWT, sets a cookie or writes a session row.
+func (m *Manager) serveServiceToken(w http.ResponseWriter, r *http.Request, next http.Handler, tok string) {
+	if m.tokens == nil {
+		writeAuthError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	t, err := m.tokens.Authenticate(tok, r.RemoteAddr)
+	if err != nil {
+		slog.Warn("audit: service token rejected", "ip", r.RemoteAddr, "method", r.Method, "path", r.URL.Path)
+		writeAuthError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	actor := sanitizeActor(r.Header.Get(ActorHeader))
+	if !ScopeAllows(t.Scope, r.Method, r) {
+		slog.Warn("audit: service token scope denied",
+			"user", "token:"+t.Name, "token_id", t.ID, "scope", t.Scope, "actor", actor,
+			"method", r.Method, "path", r.URL.Path, "ip", r.RemoteAddr)
+		writeAuthError(w, http.StatusForbidden, "forbidden: token scope does not allow this request")
+		return
+	}
+	slog.Info("audit",
+		"user", "token:"+t.Name,
+		"token_id", t.ID,
+		"scope", t.Scope,
+		"actor", actor,
+		"method", r.Method,
+		"path", r.URL.Path,
+		"ip", r.RemoteAddr,
+	)
+	claims := &Claims{
+		Username: "token:" + t.Name,
+		TokenID:  t.ID,
+		Scope:    t.Scope,
+		Actor:    actor,
+	}
+	if t.ExpiresAt != nil {
+		claims.ExpiresAt = t.ExpiresAt.Unix()
+	}
+	ctx := context.WithValue(r.Context(), claimsContextKey, claims)
+	next.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func writeAuthError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
 // Login authenticates the user, checks the allow-list, and returns a signed token.
@@ -243,6 +320,12 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
+		// Scoped service token (wxt_...) — checked before the bypass token and JWT
+		if tok := serviceTokenFromRequest(r); tok != "" {
+			m.serveServiceToken(w, r, next, tok)
+			return
+		}
+
 		// SSO bypass token — header only, constant-time comparison
 		if m.bypassToken != "" {
 			provided := r.Header.Get("X-Webux-Token")
@@ -317,7 +400,6 @@ func isPublicPath(path string) bool {
 	public := []string{
 		"/auth/login",
 		"/auth/logout",
-		"/auth/bypass",
 		"/auth/whoami",
 		"/assets/",
 		"/favicon",

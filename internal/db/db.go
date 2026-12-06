@@ -45,6 +45,9 @@ var migration011 string
 //go:embed migrations/012_repair_servicemap.sql
 var migration012 string
 
+//go:embed migrations/013_api_tokens.sql
+var migration013 string
+
 // Open opens (or creates) the Webux SQLite database.
 func Open(path string) (*sql.DB, error) {
 	// ncruces/go-sqlite3 requires the file: URI scheme for query parameters;
@@ -83,6 +86,7 @@ func Migrate(db *sql.DB) error {
 		{10, migration010},
 		{11, migration011},
 		{12, migration012},
+		{13, migration013},
 	}
 
 	for _, m := range migrations {
