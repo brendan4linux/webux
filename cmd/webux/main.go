@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -103,14 +104,32 @@ func main() {
 		jwtSecret = stored
 	}
 
+	// Bypass token: config/env wins over Settings. Settings stores only a
+	// "sha256:<hex>" hash; upgrade any plaintext value left by older versions.
 	bypassToken := cfg.Auth.BypassToken
-	if bypassToken == "" {
-		database.QueryRow("SELECT value FROM webux_settings WHERE key='auth.bypass_token'").Scan(&bypassToken)
+	bypassScope := cfg.Auth.BypassScope
+	{
+		var stored string
+		database.QueryRow("SELECT value FROM webux_settings WHERE key='auth.bypass_token'").Scan(&stored)
+		if stored != "" && !strings.HasPrefix(stored, auth.BypassHashPrefix) {
+			if h, err := auth.NormalizeBypassToken(stored); err == nil {
+				database.Exec(`UPDATE webux_settings SET value=? WHERE key='auth.bypass_token'`, h)
+				stored = h
+				slog.Info("hashed stored bypass token")
+			}
+		}
+		if bypassToken == "" {
+			bypassToken = stored
+		}
+		if bypassScope == "" {
+			database.QueryRow("SELECT value FROM webux_settings WHERE key='auth.bypass_scope'").Scan(&bypassScope)
+		}
 	}
 
 	authMgr := auth.NewManager(auth.ManagerConfig{
 		JWTSecret:    []byte(jwtSecret),
 		BypassToken:  bypassToken,
+		BypassScope:  bypassScope,
 		DB:           database,
 		AllowedUsers: cfg.Auth.AllowedUsers,
 	})
@@ -178,6 +197,7 @@ func main() {
 			"addr", "https://"+cfg.ListenAddr,
 			"auth", authMode,
 			"bypass_token", bypassToken != "",
+			"bypass_scope", bypassScope,
 		)
 		// Empty strings — TLS config already contains the certificate
 		if err := srv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {

@@ -165,7 +165,18 @@ auth:
   bypass_token: "your-long-random-token-here"
 ```
 
-Your SSO proxy passes it in the `X-Webux-Token` request header; Webux then issues a JWT session cookie as user `sso`. The bypass token has full access. The Settings page and `GET /api/settings/auth` only report whether one is set, never its value. Changes made in Settings take effect after a restart.
+Clients pass it in the `X-Webux-Token` request header and act as user `sso`. Because it is one shared value, you can deploy the same token to a whole fleet and enrol every server in Webux Vanguard with it.
+
+- **Stored hashed.** Webux keeps only `sha256:<hex>` in its settings, and `GET /api/settings/auth` reports whether a token is set, never its value. Older plaintext values are hashed on startup. `config.yaml` and `WEBUX_BYPASS_TOKEN` also accept the hashed form, so fleet configs need not contain the token:
+  ```yaml
+  auth:
+    bypass_token: "sha256:<output of: printf %s \"$TOKEN\" | sha256sum>"
+    bypass_scope: action    # optional: full (default), admin, action or read
+  ```
+- **Optional scope.** `bypass_scope` (or `WEBUX_BYPASS_SCOPE`, or Settings) limits it to the same `admin` / `action` / `read` rules as service tokens below. `full` keeps the old unrestricted behaviour.
+- **No session per API request.** API clients get no cookie and no session row. Browsers behind an SSO proxy get one session cookie, minted only when they don't already hold a valid one.
+- **Audit.** Each request is logged as `user=sso via=bypass scope=… actor=…`, where `actor` comes from the optional `X-Webux-Actor` header.
+- Changes made in Settings apply immediately. Values in `config.yaml` or env override Settings.
 
 ### Service tokens (machine clients)
 

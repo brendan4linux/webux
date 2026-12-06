@@ -19,6 +19,9 @@
   let bypassSource = $state('');
   let newBypassToken = $state('');   // shown once, only after Generate
   let bypassMsg = $state('');
+  let bypassScope = $state('full');
+  let bypassScopeSource = $state('settings');
+  let newBypassHash = $state('');
 
   // Service tokens (scoped, hashed; plaintext shown once at creation)
   let tokens: any[] = $state([]);
@@ -52,7 +55,10 @@
       whoami = whoRes;
       if (ansRes) { ansibleDir = ansRes.playbook_dir ?? '/etc/ansible'; ansibleInventory = ansRes.inventory ?? '/etc/ansible/hosts'; }
       if (portRes?.port) port = portRes.port;
-      if (bypassRes) { bypassSet = !!bypassRes.bypass_token_set; bypassSource = bypassRes.bypass_token_source ?? ''; }
+      if (bypassRes) {
+        bypassSet = !!bypassRes.bypass_token_set; bypassSource = bypassRes.bypass_token_source ?? '';
+        bypassScope = bypassRes.bypass_scope || 'full'; bypassScopeSource = bypassRes.bypass_scope_source ?? 'settings';
+      }
       await loadTokens();
       if (hcRes?.checks) healthChecks = hcRes.checks;
     } catch(e: any) { error = e.message; }
@@ -107,10 +113,14 @@
     healthChecks = healthChecks.map(c => c.id === id ? { ...c, enabled: !c.enabled } : c);
   }
 
-  function generateToken() {
+  const toHex = (buf: ArrayBuffer | Uint8Array) =>
+    Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+
+  async function generateToken() {
     const arr = new Uint8Array(32);
     crypto.getRandomValues(arr);
-    newBypassToken = Array.from(arr).map(b => b.toString(16).padStart(2, '0')).join('');
+    newBypassToken = toHex(arr);
+    newBypassHash = 'sha256:' + toHex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(newBypassToken)));
     bypassMsg = '';
   }
 
@@ -118,8 +128,16 @@
     bypassMsg = ''; error = '';
     try {
       await api.put('/api/settings/auth', { bypass_token: newBypassToken });
-      bypassSet = true; if (!bypassSource) bypassSource = 'settings';
-      bypassMsg = 'Saved. Copy the token now; it will not be shown again. Restart Webux to apply.';
+      bypassSet = true; bypassSource = 'settings';
+      bypassMsg = 'Saved and active now. Copy the token (and hash, for other servers) before leaving; the token is not shown again.';
+    } catch(e: any) { error = e.message; }
+  }
+
+  async function saveBypassScope() {
+    bypassMsg = ''; error = '';
+    try {
+      await api.put('/api/settings/auth', { bypass_scope: bypassScope });
+      bypassMsg = `Scope set to ${bypassScope}. Active now.`;
     } catch(e: any) { error = e.message; }
   }
 
@@ -130,7 +148,7 @@
       await api.put('/api/settings/auth', { clear: true });
       newBypassToken = '';
       if (bypassSource === 'settings') { bypassSet = false; bypassSource = ''; }
-      bypassMsg = 'Cleared. Restart Webux to apply.';
+      bypassMsg = 'Cleared. The bypass token is disabled now.';
     } catch(e: any) { error = e.message; }
   }
 
@@ -243,12 +261,12 @@
       </div>
       <div class="form-grid" style="margin-top:1rem">
         <div class="form-row" style="grid-column:1/-1">
-          <label for="bypass-token">SSO bypass token <span class="field-hint">(full access; for SSO proxies. Prefer a service token for machine clients.)</span></label>
+          <label for="bypass-token">SSO bypass token <span class="field-hint">(one shared token you can deploy to many servers, e.g. for Webux Vanguard enrolment; stored only as a hash)</span></label>
           <div class="auth-info" style="padding:0.5rem 0.75rem">
             {#if bypassSet}
               <span class="badge badge-green">Set</span>
               <span style="font-size:0.78rem;color:var(--text-secondary)">
-                {bypassSource === 'config' ? 'From config.yaml or WEBUX_BYPASS_TOKEN (overrides this page)' : 'Stored in Webux settings'} · value is write-only
+                {bypassSource === 'config' ? 'From config.yaml or WEBUX_BYPASS_TOKEN (overrides this page)' : 'Stored in Webux settings'} · scope <strong>{bypassScope}</strong> · value is write-only
               </span>
             {:else}
               <span class="badge badge-gray">Not set</span>
@@ -259,17 +277,33 @@
             <div style="display:flex;gap:0.5rem;margin-top:0.5rem">
               <input id="bypass-token" class="search-input mono" style="flex:1" readonly value={newBypassToken} />
               <button class="btn btn-ghost" onclick={() => copyText(newBypassToken)}>Copy</button>
-              <button class="btn btn-primary" onclick={saveBypass}>Save token</button>
+              <button class="btn btn-primary" onclick={saveBypass} disabled={bypassSource === 'config'}>Save token</button>
+            </div>
+            <div style="display:flex;gap:0.5rem;margin-top:0.35rem;align-items:center">
+              <span class="field-hint" style="margin:0;white-space:nowrap">Hash for config.yaml on other servers:</span>
+              <input class="search-input mono" style="flex:1;font-size:0.7rem" readonly value={newBypassHash} />
+              <button class="btn btn-ghost" onclick={() => copyText(newBypassHash)}>Copy</button>
             </div>
           {/if}
+          <div style="display:flex;gap:0.5rem;margin-top:0.5rem;align-items:center">
+            <label for="bypass-scope" style="font-size:0.75rem;color:var(--text-secondary)">Scope</label>
+            <select id="bypass-scope" class="search-input" style="width:auto" bind:value={bypassScope} disabled={bypassScopeSource === 'config'}>
+              <option value="full">full (everything)</option>
+              <option value="admin">admin</option>
+              <option value="action">action</option>
+              <option value="read">read</option>
+            </select>
+            <button class="btn btn-ghost" onclick={saveBypassScope} disabled={bypassScopeSource === 'config'}>Apply scope</button>
+            {#if bypassScopeSource === 'config'}<span class="field-hint" style="margin:0">Set in config.yaml or WEBUX_BYPASS_SCOPE</span>{/if}
+          </div>
           <div style="display:flex;gap:0.5rem;margin-top:0.5rem">
-            <button class="btn btn-ghost" onclick={generateToken}>{bypassSet ? 'Generate replacement' : 'Generate'}</button>
+            <button class="btn btn-ghost" onclick={generateToken} disabled={bypassSource === 'config'}>{bypassSet ? 'Generate replacement' : 'Generate'}</button>
             {#if bypassSet && bypassSource === 'settings'}
               <button class="btn btn-ghost" style="color:var(--red)" onclick={clearBypass}>Clear</button>
             {/if}
           </div>
           {#if bypassMsg}<span class="field-hint">{bypassMsg}</span>{/if}
-          <span class="field-hint">Clients send it in the <code class="mono">X-Webux-Token</code> request header</span>
+          <span class="field-hint">Clients send it in the <code class="mono">X-Webux-Token</code> header (and may name the operator in <code class="mono">X-Webux-Actor</code>). API clients get no session; browsers behind an SSO proxy get one session cookie.</span>
         </div>
       </div>
     </div>

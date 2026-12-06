@@ -8,7 +8,6 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
@@ -18,6 +17,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -59,7 +59,8 @@ func (c *Claims) IsServiceToken() bool { return c != nil && c.TokenID != "" }
 // ManagerConfig configures the auth Manager.
 type ManagerConfig struct {
 	JWTSecret    []byte
-	BypassToken  string
+	BypassToken  string // plaintext or "sha256:<hex>"; "" disables
+	BypassScope  string // full (default), admin, action or read
 	DB           *sql.DB  // required for server-side session revocation
 	AllowedUsers []string // if non-empty, only these usernames may authenticate
 }
@@ -67,7 +68,8 @@ type ManagerConfig struct {
 // Manager handles authentication and session management.
 type Manager struct {
 	jwtSecret    []byte
-	bypassToken  string
+	bypassMu     sync.RWMutex
+	bypass       bypassState
 	db           *sql.DB
 	allowedUsers map[string]bool
 	tokens       *TokenStore
@@ -86,12 +88,14 @@ func NewManager(cfg ManagerConfig) *Manager {
 	}
 	m := &Manager{
 		jwtSecret:    cfg.JWTSecret,
-		bypassToken:  cfg.BypassToken,
 		db:           cfg.DB,
 		allowedUsers: allowed,
 	}
 	if cfg.DB != nil {
 		m.tokens = NewTokenStore(cfg.DB)
+	}
+	if err := m.SetBypass(cfg.BypassToken, cfg.BypassScope); err != nil {
+		log.Printf("WARN: webux auth: bypass token disabled: %v", err)
 	}
 	return m
 }
@@ -326,17 +330,10 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// SSO bypass token — header only, constant-time comparison
-		if m.bypassToken != "" {
-			provided := r.Header.Get("X-Webux-Token")
-			if subtle.ConstantTimeCompare([]byte(provided), []byte(m.bypassToken)) == 1 {
-				token, err := m.issueToken("sso")
-				if err == nil {
-					m.SetCookie(w, token)
-				}
-				next.ServeHTTP(w, r)
-				return
-			}
+		// SSO bypass token — header only, compared by SHA-256 hash in constant time
+		if ok, scope := m.checkBypass(r); ok {
+			m.serveBypass(w, r, next, scope)
+			return
 		}
 
 		// JWT validation

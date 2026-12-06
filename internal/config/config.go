@@ -28,9 +28,15 @@ type FilesConfig struct {
 // AuthConfig holds authentication settings.
 type AuthConfig struct {
 	// BypassToken — when set, requests with X-Webux-Token: <value> header
-	// skip authentication entirely. Use a long random string (32+ chars).
+	// skip authentication. Use a long random string (32+ chars).
 	// Example: openssl rand -hex 32
+	// May also be given pre-hashed as "sha256:<64 hex>" so the plaintext need
+	// not be stored on each server: printf %s "$TOKEN" | sha256sum
 	BypassToken string `yaml:"bypass_token"`
+
+	// BypassScope — limits the bypass token: full (default), admin, action or read.
+	// See README "Service tokens" for what each scope allows.
+	BypassScope string `yaml:"bypass_scope"`
 
 	// JWTSecret — signing key for session tokens. Auto-generated
 	// and stored in the DB if left empty here.
@@ -69,6 +75,9 @@ func Load(path string) (*Config, error) {
 	}
 	if v := os.Getenv("WEBUX_BYPASS_TOKEN"); v != "" {
 		cfg.Auth.BypassToken = v
+	}
+	if v := os.Getenv("WEBUX_BYPASS_SCOPE"); v != "" {
+		cfg.Auth.BypassScope = v
 	}
 	if v := os.Getenv("WEBUX_AUTH_DISABLED"); v == "true" || v == "1" {
 		cfg.Auth.Disabled = true
