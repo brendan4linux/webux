@@ -3,9 +3,9 @@
 # Requires: fpm (gem install fpm)
 #
 # Usage:
-#   ./scripts/build-packages.sh                  # version from git tag, all arches
-#   ./scripts/build-packages.sh 0.9.6            # explicit version, all arches
-#   ./scripts/build-packages.sh 0.9.6 amd64      # single arch
+#   ./build-packages.sh                  # version from git tag, all arches
+#   ./build-packages.sh 0.9.6            # explicit version, all arches
+#   ./build-packages.sh 0.9.6 amd64      # single arch
 #
 # Binary search order per arch (in ./build/release/):
 #   webux-pam-linux-<arch>   ← PAM build (preferred)
@@ -13,7 +13,7 @@
 #   webux-linux-<arch>       ← minimal build
 #
 set -e
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")"
 
 # ── Colours ───────────────────────────────────────────────────────────────
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
@@ -123,6 +123,8 @@ build_arch() {
         --deb-no-default-config-files \
         --deb-systemd "$SCRIPTS/webux.service" \
         --after-install "$SCRIPTS/pkg-postinstall.sh" \
+        --after-upgrade "$SCRIPTS/pkg-postinstall.sh" \
+        --config-files "/etc/webux/config.yaml" \
         --after-remove  "$SCRIPTS/pkg-postremove.sh" \
         --package "$DEB" --force --log error \
         "$BINARY=/usr/local/bin/webux" \
@@ -143,6 +145,8 @@ build_arch() {
         --category "Applications/System" \
         --depends "libxcrypt" \
         --after-install "$SCRIPTS/pkg-postinstall.sh" \
+        --after-upgrade "$SCRIPTS/pkg-postinstall.sh" \
+        --config-files "/etc/webux/config.yaml" \
         --after-remove  "$SCRIPTS/pkg-postremove.sh" \
         --package "$RPM" --force --log error \
         "$BINARY=/usr/local/bin/webux" \
@@ -164,6 +168,8 @@ build_arch() {
             --maintainer "Webux <webux@example.com>" \
             --depends "libxcrypt" \
             --after-install "$SCRIPTS/pkg-postinstall.sh" \
+            --after-upgrade "$SCRIPTS/pkg-postinstall.sh" \
+            --config-files "etc/webux/config.yaml" \
             --after-remove  "$SCRIPTS/pkg-postremove.sh" \
             --package "$PACPKG" --force --log error \
             "$BINARY=/usr/local/bin/webux" \
