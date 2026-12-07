@@ -121,6 +121,8 @@ build_arch() {
         --deb-no-default-config-files \
         --deb-systemd "$SCRIPTS/webux.service" \
         --after-install "$SCRIPTS/pkg-postinstall.sh" \
+        --after-upgrade "$SCRIPTS/pkg-postinstall.sh" \
+        --config-files "/etc/webux/config.yaml" \
         --after-remove "$SCRIPTS/pkg-postremove.sh" \
         --package "$DEB" --force \
         --log error \
@@ -145,6 +147,8 @@ build_arch() {
         --category "Applications/System" \
         --depends "libxcrypt" \
         --after-install "$SCRIPTS/pkg-postinstall.sh" \
+        --after-upgrade "$SCRIPTS/pkg-postinstall.sh" \
+        --config-files "/etc/webux/config.yaml" \
         --after-remove "$SCRIPTS/pkg-postremove.sh" \
         --package "$RPM" --force \
         --log error \
@@ -169,6 +173,8 @@ build_arch() {
             --maintainer "Webux <webux@example.com>" \
             --depends "libxcrypt" \
             --after-install "$SCRIPTS/pkg-postinstall.sh" \
+            --after-upgrade "$SCRIPTS/pkg-postinstall.sh" \
+            --config-files "etc/webux/config.yaml" \
             --after-remove "$SCRIPTS/pkg-postremove.sh" \
             --package "$PACPKG" --force \
             --log error \
