@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -59,9 +60,13 @@ type ManagerConfig struct {
 // Manager handles authentication and session management.
 type Manager struct {
 	jwtSecret    []byte
-	bypassToken  string
+	bypassToken  string // static value from config (may be empty)
 	db           *sql.DB
 	allowedUsers map[string]bool
+
+	tokenMu     sync.RWMutex
+	tokenCache  string
+	tokenExpiry time.Time
 }
 
 // NewManager creates an auth manager.
@@ -228,6 +233,37 @@ func (m *Manager) TokenFromRequest(r *http.Request) string {
 	return ""
 }
 
+// getBypassToken returns the current bypass token, re-reading from the DB every
+// 30 seconds so changes saved via the Settings UI take effect without a restart.
+func (m *Manager) getBypassToken() string {
+	m.tokenMu.RLock()
+	if time.Now().Before(m.tokenExpiry) {
+		t := m.tokenCache
+		m.tokenMu.RUnlock()
+		return t
+	}
+	m.tokenMu.RUnlock()
+
+	m.tokenMu.Lock()
+	defer m.tokenMu.Unlock()
+	if time.Now().Before(m.tokenExpiry) {
+		return m.tokenCache
+	}
+
+	token := m.bypassToken
+	if m.db != nil {
+		var dbToken string
+		if err := m.db.QueryRow(
+			`SELECT value FROM webux_settings WHERE key = 'auth.bypass_token'`,
+		).Scan(&dbToken); err == nil && dbToken != "" {
+			token = dbToken
+		}
+	}
+	m.tokenCache = token
+	m.tokenExpiry = time.Now().Add(30 * time.Second)
+	return token
+}
+
 // Middleware returns an HTTP middleware that enforces authentication and emits audit logs.
 func (m *Manager) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -244,9 +280,9 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 		}
 
 		// SSO bypass token — header only, constant-time comparison
-		if m.bypassToken != "" {
+		if bypassToken := m.getBypassToken(); bypassToken != "" {
 			provided := r.Header.Get("X-Webux-Token")
-			if subtle.ConstantTimeCompare([]byte(provided), []byte(m.bypassToken)) == 1 {
+			if subtle.ConstantTimeCompare([]byte(provided), []byte(bypassToken)) == 1 {
 				token, err := m.issueToken("sso")
 				if err == nil {
 					m.SetCookie(w, token)
