@@ -67,6 +67,8 @@ type Manager struct {
 	tokenMu     sync.RWMutex
 	tokenCache  string
 	tokenExpiry time.Time
+
+	handoffs handoffStore
 }
 
 // NewManager creates an auth manager.
@@ -287,7 +289,7 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 				if err == nil {
 					m.SetCookie(w, token)
 				}
-				next.ServeHTTP(w, r)
+				next.ServeHTTP(w, r.WithContext(WithBypass(r.Context())))
 				return
 			}
 		}
@@ -354,6 +356,7 @@ func isPublicPath(path string) bool {
 		"/auth/login",
 		"/auth/logout",
 		"/auth/bypass",
+		"/auth/handoff",
 		"/auth/whoami",
 		"/assets/",
 		"/favicon",
