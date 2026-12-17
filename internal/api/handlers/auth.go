@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync"
@@ -121,4 +123,64 @@ func (h *AuthHandler) WhoAmI(w http.ResponseWriter, r *http.Request) {
 		"pam_available": auth.PAMAvailable(),
 		"auth_backend":  auth.BuildInfo(),
 	})
+}
+
+// IssueHandoff handles POST /api/auth/handoff — a fleet manager authenticated
+// with the SSO bypass token asks for a one-time sign-in link for one of its
+// operators. Body: {"username":"alice"}. Returns {"code","path","expires_in"}.
+func (h *AuthHandler) IssueHandoff(w http.ResponseWriter, r *http.Request) {
+	if !auth.ViaBypass(r.Context()) {
+		http.Error(w, `{"error":"sign-in handoff needs the SSO bypass token"}`, http.StatusForbidden)
+		return
+	}
+	var body struct {
+		Username string `json:"username"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil || body.Username == "" {
+		http.Error(w, `{"error":"username required"}`, http.StatusBadRequest)
+		return
+	}
+	actor := r.Header.Get("X-Webux-Actor")
+	if len(actor) > 64 {
+		actor = actor[:64]
+	}
+	code, err := h.mgr.IssueHandoff(body.Username, actor)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	slog.Info("audit: sign-in handoff issued", "user", body.Username, "actor", actor, "ip", r.RemoteAddr)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, map[string]interface{}{
+		"code":       code,
+		"path":       "/auth/handoff?code=" + code,
+		"expires_in": int(auth.HandoffTTL.Seconds()),
+	})
+}
+
+// RedeemHandoff handles GET /auth/handoff?code=… in the operator's browser:
+// it consumes the code, sets the session cookie and redirects to the dashboard.
+func (h *AuthHandler) RedeemHandoff(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if loginRateLimited(r) {
+		http.Error(w, "Too many attempts, try again later.", http.StatusTooManyRequests)
+		return
+	}
+	token, user, actor, err := h.mgr.RedeemHandoff(r.URL.Query().Get("code"))
+	if err != nil {
+		loginRecordFailure(r)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, `<!doctype html><meta charset="utf-8"><title>Webux</title>`+
+			`<body style="font-family:system-ui;background:#0a0d14;color:#dde4f5;padding:3rem">`+
+			`<h2>This sign-in link is invalid or has expired.</h2>`+
+			`<p>Links work once, for 60 seconds. Use Connect again, or <a style="color:#2ed898" href="/">sign in</a>.</p>`)
+		return
+	}
+	slog.Info("audit: signed in via handoff", "user", user, "actor", actor, "ip", r.RemoteAddr)
+	h.mgr.SetCookie(w, token)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }

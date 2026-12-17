@@ -68,8 +68,12 @@ func NewRouter(cfg RouterConfig) http.Handler {
 	r.Post("/auth/login", authH.Login)
 	r.Post("/auth/logout", authH.Logout)
 	r.Get("/auth/whoami", authH.WhoAmI)
+	r.Get("/auth/handoff", authH.RedeemHandoff)
 
 	r.Route("/api", func(r chi.Router) {
+		// One-time sign-in links for a fleet manager (bypass token only)
+		r.Post("/auth/handoff", authH.IssueHandoff)
+
 		// System
 		sysH := handlers.NewSystemHandler(cfg.HostInfo)
 		r.Get("/system/info", sysH.Info)
