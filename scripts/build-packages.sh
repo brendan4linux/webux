@@ -99,8 +99,11 @@ done
 # ── Package function ──────────────────────────────────────────────────────
 package_arch() {
     ARCH="$1"
-    # Prefer standard binary; fall back to -full- variant
-    if [ -f "$RELEASE/webux-linux-$ARCH" ]; then
+    # Local arch: use the staged PAM/full build. Other arches: prefer the
+    # standard cross-compiled binary; fall back to the -full- variant.
+    if [ "$ARCH" = "$LOCAL_ARCH" ] && [ -f "$RELEASE/webux-full-linux-$ARCH" ]; then
+        BINARY="$RELEASE/webux-full-linux-$ARCH"
+    elif [ -f "$RELEASE/webux-linux-$ARCH" ]; then
         BINARY="$RELEASE/webux-linux-$ARCH"
     else
         BINARY="$RELEASE/webux-full-linux-$ARCH"
