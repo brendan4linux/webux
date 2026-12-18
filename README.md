@@ -172,6 +172,15 @@ http://yourserver:8989/auth/bypass?token=<token>
 
 Webux issues a real JWT session and redirects to the dashboard. The token can also be passed as an `X-Webux-Token` HTTP header for API access.
 
+#### Fleet managers (Webux Vanguard)
+
+A caller holding the bypass token may add `X-Webux-Act-As: <username>` to act as that user:
+the request runs with that user's identity (audit log `user=<name> via=bypass actor=<X-Webux-Actor>`,
+terminal shell as that Linux user), and the response carries `X-Webux-Acting-As: <name>`.
+`allowed_users` applies; `sso` is refused. `POST /api/auth/handoff` also accepts an optional
+`"next"` hash route (e.g. `"#/files?path=/etc"`) for the one-time sign-in link to land on, and
+`#/files?path=`, `#/servicemap?tab=` and `#/logs?unit=` open those pages at that place.
+
 ---
 
 ## Quick start
