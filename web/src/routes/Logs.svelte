@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
+  import { routeParam } from '$lib/route';
 
   // ── Types ──────────────────────────────────────────────────────────────────
   interface LogEntry { name: string; path: string; size: number; mod_time: string; is_dir: boolean; }
@@ -52,6 +53,9 @@
     ]);
     if (entriesRes?.entries) rootEntries = entriesRes.entries;
     if (unitsRes?.units)    units = unitsRes.units;
+    // Deep link: #/logs?unit=nginx.service opens that unit's journal.
+    const unit = routeParam('unit');
+    if (unit) openUnit(units.find(u => u.name === unit) ?? { name: unit, description: '', active: '' });
   });
 
   onDestroy(() => closeSSE());

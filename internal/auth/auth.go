@@ -285,11 +285,41 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 		if bypassToken := m.getBypassToken(); bypassToken != "" {
 			provided := r.Header.Get("X-Webux-Token")
 			if subtle.ConstantTimeCompare([]byte(provided), []byte(bypassToken)) == 1 {
-				token, err := m.issueToken("sso")
+				ctx := WithBypass(r.Context())
+				user := "sso"
+				// A fleet manager holding the bypass token may act as one of its
+				// operators (it could already sign them in with a handoff), so
+				// the audit log, file ownership and terminal user are theirs.
+				if actAs := r.Header.Get(ActAsHeader); actAs != "" {
+					if err := m.checkActAs(actAs); err != nil {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusForbidden)
+						json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+						return
+					}
+					user = actAs
+				}
+				token, err := m.issueToken(user)
 				if err == nil {
 					m.SetCookie(w, token)
+					if user != "sso" {
+						if claims, verr := m.Verify(token); verr == nil {
+							ctx = context.WithValue(ctx, claimsContextKey, claims)
+						}
+						w.Header().Set(ActingAsHeader, user)
+					}
 				}
-				next.ServeHTTP(w, r.WithContext(WithBypass(r.Context())))
+				if user != "sso" {
+					slog.Info("audit",
+						"user", user,
+						"via", "bypass",
+						"actor", actorFrom(r),
+						"method", r.Method,
+						"path", path,
+						"ip", r.RemoteAddr,
+					)
+				}
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 		}
@@ -326,6 +356,34 @@ func (m *Manager) Middleware(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), claimsContextKey, claims)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// ActAsHeader names the operator a bypass-token caller acts for.
+const ActAsHeader = "X-Webux-Act-As"
+
+// ActingAsHeader is set on responses when ActAsHeader was honoured, so a
+// caller can tell this Webux supports it.
+const ActingAsHeader = "X-Webux-Acting-As"
+
+func (m *Manager) checkActAs(user string) error {
+	if !handoffUserRe.MatchString(user) {
+		return fmt.Errorf("invalid %s user", ActAsHeader)
+	}
+	if user == "sso" {
+		return fmt.Errorf("cannot act as %q", user)
+	}
+	if len(m.allowedUsers) > 0 && !m.allowedUsers[user] {
+		return fmt.Errorf("user %q is not in this server's allowed_users", user)
+	}
+	return nil
+}
+
+func actorFrom(r *http.Request) string {
+	a := r.Header.Get("X-Webux-Actor")
+	if len(a) > 64 {
+		a = a[:64]
+	}
+	return a
 }
 
 // GenerateSecret generates a cryptographically random 32-byte hex secret.

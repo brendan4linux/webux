@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { routeParam } from '$lib/route';
 
   // ── Types ──────────────────────────────────────────────────────────────────
   interface OutboundConn {
@@ -56,7 +57,9 @@
   }
 
   // ── State ──────────────────────────────────────────────────────────────────
-  let activeTab = $state<'services' | 'connections' | 'topology'>('services');
+  const initialTab = routeParam('tab');
+  let activeTab = $state<'services' | 'connections' | 'topology'>(
+    initialTab === 'connections' || initialTab === 'topology' ? initialTab : 'services');
   let services = $state<Service[]>([]);
   let connections = $state<ConnectionStat[]>([]);
   let topoNodes = $state<TopologyNode[]>([]);
