@@ -48,3 +48,32 @@ func TestHandoffRejects(t *testing.T) {
 		t.Errorf("alice: %v", err)
 	}
 }
+
+func TestHandoffNext(t *testing.T) {
+	m := NewManager(ManagerConfig{JWTSecret: []byte("0123456789abcdef0123456789abcdef")})
+	for _, bad := range []string{"/etc", "https://evil", "#//evil.com", "#/files?path=<x>", "#/Files", "#/files?a=b c", "//evil"} {
+		if _, err := m.IssueHandoffTo("alice", "", bad); err == nil {
+			t.Errorf("next %q should be refused", bad)
+		}
+	}
+	code, err := m.IssueHandoffTo("alice", "vanguard", "#/files?path=%2Fetc%2Fnginx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, user, _, next, err := m.RedeemHandoffNext(code)
+	if err != nil || user != "alice" || next != "#/files?path=%2Fetc%2Fnginx" {
+		t.Fatalf("redeem: %v %q %q", err, user, next)
+	}
+}
+
+func TestActAs(t *testing.T) {
+	m := NewManager(ManagerConfig{JWTSecret: []byte("0123456789abcdef0123456789abcdef"), AllowedUsers: []string{"alice"}})
+	if err := m.checkActAs("alice"); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{"sso", "bob", "a b", ""} {
+		if err := m.checkActAs(u); err == nil {
+			t.Errorf("act as %q should be refused", u)
+		}
+	}
+}

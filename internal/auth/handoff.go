@@ -19,7 +19,8 @@ import (
 //     POST /api/auth/handoff {"username": "alice"} and gets a one-time code.
 //  2. The operator's browser opens GET /auth/handoff?code=… on this host,
 //     which consumes the code, sets the normal webux_session cookie for
-//     "alice" and redirects to the dashboard.
+//     "alice" and redirects to the dashboard, or to the page named by the
+//     optional "next" hash route (e.g. "#/files?path=/etc").
 //
 // Codes are random, single-use, kept only in memory (as SHA-256 hashes) and
 // expire after HandoffTTL. allowed_users is enforced when a code is minted.
@@ -51,8 +52,16 @@ var ErrHandoffInvalid = errors.New("sign-in link is invalid or has expired")
 type handoffEntry struct {
 	username string
 	actor    string
+	next     string
 	expires  time.Time
 }
+
+// handoffNextRe limits a handoff's landing page to an in-app hash route with
+// a plain query string, so a link can never send the browser off this host.
+var handoffNextRe = regexp.MustCompile(`^#/[a-z][a-z0-9-]{0,31}(\?[A-Za-z0-9._~%/=&+:@,-]{0,1000})?$`)
+
+// ValidHandoffNext reports whether next is an acceptable landing route.
+func ValidHandoffNext(next string) bool { return next == "" || handoffNextRe.MatchString(next) }
 
 type handoffStore struct {
 	mu      sync.Mutex
@@ -66,6 +75,15 @@ func hashCode(code string) string {
 
 // IssueHandoff mints a one-time sign-in code for username.
 func (m *Manager) IssueHandoff(username, actor string) (string, error) {
+	return m.IssueHandoffTo(username, actor, "")
+}
+
+// IssueHandoffTo mints a one-time sign-in code for username that lands on
+// the hash route next ("" for the dashboard).
+func (m *Manager) IssueHandoffTo(username, actor, next string) (string, error) {
+	if !ValidHandoffNext(next) {
+		return "", fmt.Errorf("invalid landing page %q", next)
+	}
 	if !handoffUserRe.MatchString(username) {
 		return "", fmt.Errorf("invalid username %q", username)
 	}
@@ -95,14 +113,20 @@ func (m *Manager) IssueHandoff(username, actor string) (string, error) {
 	if len(m.handoffs.pending) >= maxPendingHandoffs {
 		return "", errors.New("too many pending sign-in links; try again in a minute")
 	}
-	m.handoffs.pending[hashCode(code)] = handoffEntry{username: username, actor: actor, expires: now.Add(HandoffTTL)}
+	m.handoffs.pending[hashCode(code)] = handoffEntry{username: username, actor: actor, next: next, expires: now.Add(HandoffTTL)}
 	return code, nil
 }
 
 // RedeemHandoff consumes a code and returns a session token for its user.
 func (m *Manager) RedeemHandoff(code string) (token, username, actor string, err error) {
+	token, username, actor, _, err = m.RedeemHandoffNext(code)
+	return
+}
+
+// RedeemHandoffNext is RedeemHandoff that also returns the landing route.
+func (m *Manager) RedeemHandoffNext(code string) (token, username, actor, next string, err error) {
 	if len(code) != 64 {
-		return "", "", "", ErrHandoffInvalid
+		return "", "", "", "", ErrHandoffInvalid
 	}
 	key := hashCode(code)
 	m.handoffs.mu.Lock()
@@ -110,12 +134,12 @@ func (m *Manager) RedeemHandoff(code string) (token, username, actor string, err
 	delete(m.handoffs.pending, key) // single use, even if expired
 	m.handoffs.mu.Unlock()
 	if !ok || time.Now().After(e.expires) {
-		return "", "", "", ErrHandoffInvalid
+		return "", "", "", "", ErrHandoffInvalid
 	}
 	// Re-check in case allowed_users changed since the code was minted.
 	if len(m.allowedUsers) > 0 && !m.allowedUsers[e.username] {
-		return "", "", "", ErrHandoffInvalid
+		return "", "", "", "", ErrHandoffInvalid
 	}
 	token, err = m.issueToken(e.username)
-	return token, e.username, e.actor, err
+	return token, e.username, e.actor, e.next, err
 }

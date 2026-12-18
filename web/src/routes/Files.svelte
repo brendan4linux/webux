@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { routeParam } from '$lib/route';
   import { api } from '$lib/api';
   import CLIEchoPane from '$components/CLIEchoPane.svelte';
 
@@ -156,7 +157,7 @@
     return '📄';
   }
 
-  onMount(() => browse('/'));
+  onMount(() => browse(routeParam('path') || '/'));
 </script>
 
 <div class="files-page">

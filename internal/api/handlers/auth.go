@@ -127,7 +127,8 @@ func (h *AuthHandler) WhoAmI(w http.ResponseWriter, r *http.Request) {
 
 // IssueHandoff handles POST /api/auth/handoff — a fleet manager authenticated
 // with the SSO bypass token asks for a one-time sign-in link for one of its
-// operators. Body: {"username":"alice"}. Returns {"code","path","expires_in"}.
+// operators. Body: {"username":"alice","next":"#/files?path=/etc"} (next is
+// optional: the hash route to land on). Returns {"code","path","expires_in"}.
 func (h *AuthHandler) IssueHandoff(w http.ResponseWriter, r *http.Request) {
 	if !auth.ViaBypass(r.Context()) {
 		http.Error(w, `{"error":"sign-in handoff needs the SSO bypass token"}`, http.StatusForbidden)
@@ -135,6 +136,7 @@ func (h *AuthHandler) IssueHandoff(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Username string `json:"username"`
+		Next     string `json:"next"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil || body.Username == "" {
 		http.Error(w, `{"error":"username required"}`, http.StatusBadRequest)
@@ -144,14 +146,14 @@ func (h *AuthHandler) IssueHandoff(w http.ResponseWriter, r *http.Request) {
 	if len(actor) > 64 {
 		actor = actor[:64]
 	}
-	code, err := h.mgr.IssueHandoff(body.Username, actor)
+	code, err := h.mgr.IssueHandoffTo(body.Username, actor, body.Next)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 		return
 	}
-	slog.Info("audit: sign-in handoff issued", "user", body.Username, "actor", actor, "ip", r.RemoteAddr)
+	slog.Info("audit: sign-in handoff issued", "user", body.Username, "actor", actor, "next", body.Next, "ip", r.RemoteAddr)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, map[string]interface{}{
 		"code":       code,
@@ -169,7 +171,7 @@ func (h *AuthHandler) RedeemHandoff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Too many attempts, try again later.", http.StatusTooManyRequests)
 		return
 	}
-	token, user, actor, err := h.mgr.RedeemHandoff(r.URL.Query().Get("code"))
+	token, user, actor, next, err := h.mgr.RedeemHandoffNext(r.URL.Query().Get("code"))
 	if err != nil {
 		loginRecordFailure(r)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -182,5 +184,6 @@ func (h *AuthHandler) RedeemHandoff(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("audit: signed in via handoff", "user", user, "actor", actor, "ip", r.RemoteAddr)
 	h.mgr.SetCookie(w, token)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	// next was validated as an in-app hash route when the code was minted.
+	http.Redirect(w, r, "/"+next, http.StatusSeeOther)
 }

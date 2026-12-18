@@ -77,7 +77,9 @@
     '#/settings':   Settings,
   };
 
-  let CurrentPage = $derived(routes[hash] ?? NotFound);
+  // Deep links (e.g. from Webux Vanguard) may add a query: #/files?path=/etc
+  let route = $derived(hash.split('?')[0]);
+  let CurrentPage = $derived(routes[route] ?? NotFound);
 </script>
 
 {#if authChecking}
@@ -86,7 +88,7 @@
   <Login onLogin={onLogin} />
 {:else}
 <div class="app-shell">
-  <Sidebar currentHash={hash} />
+  <Sidebar currentHash={route} />
   <div class="main-area">
     <Topbar />
     <div class="page-content">
