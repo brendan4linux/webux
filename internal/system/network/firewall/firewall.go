@@ -357,6 +357,19 @@ var (
 	nftAllowedProtos   = map[string]bool{"tcp": true, "udp": true, "ip": true, "ip6": true, "inet": true}
 )
 
+// verdict maps the UI's ufw-style actions (allow/deny) to the netfilter
+// verdicts iptables and nft expect (accept/drop); "" means accept.
+func verdict(action string) string {
+	switch a := strings.ToLower(strings.TrimSpace(action)); a {
+	case "", "allow", "accept":
+		return "accept"
+	case "deny", "drop":
+		return "drop"
+	default:
+		return a
+	}
+}
+
 func (m *Manager) nftAdd(rule Rule) (string, error) {
 	proto := strings.ToLower(rule.Protocol)
 	if proto == "" {
@@ -391,10 +404,7 @@ func (m *Manager) nftAdd(rule Rule) (string, error) {
 		return "", fmt.Errorf("nft: invalid chain name %q", chain)
 	}
 
-	action := strings.ToLower(rule.Action)
-	if action == "" {
-		action = "accept"
-	}
+	action := verdict(rule.Action)
 	if !nftAllowedActions[action] {
 		return "", fmt.Errorf("nft: invalid action %q", action)
 	}
@@ -476,9 +486,9 @@ func (m *Manager) iptablesAdd(rule Rule) (string, error) {
 	if chain == "" {
 		chain = "INPUT"
 	}
-	action := strings.ToUpper(rule.Action)
-	if action == "" {
-		action = "ACCEPT"
+	action := strings.ToUpper(verdict(rule.Action))
+	if !nftAllowedActions[strings.ToLower(action)] {
+		return "", fmt.Errorf("iptables: invalid action %q", rule.Action)
 	}
 
 	args := []string{"-A", chain}
