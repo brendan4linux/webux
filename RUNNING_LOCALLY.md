@@ -23,7 +23,7 @@ mkdir -p /tmp/webux-data
 WEBUX_DATA_DIR=/tmp/webux-data ./build/webux
 ```
 
-Open **http://localhost:9090**
+Open **https://localhost:8989** (self-signed cert — accept the browser warning)
 
 Run with `sudo` for full port→process mapping and service management:
 ```bash

@@ -365,8 +365,17 @@ func validateSchedule(expr string) error {
 
 // ValidateSchedule checks a cron expression for basic correctness.
 func ValidateSchedule(expr string) error { return validateSchedule(expr) }
-func CommonSchedules() []struct{ Label, Value string } {
-	return []struct{ Label, Value string }{
+
+// SchedulePreset is one option in the UI's Schedule preset picker.
+// The json tags matter — the frontend reads `label` and `value`.
+type SchedulePreset struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
+// CommonSchedules returns the preset cron expressions offered in the UI.
+func CommonSchedules() []SchedulePreset {
+	return []SchedulePreset{
 		{"Every minute", "* * * * *"},
 		{"Every 5 minutes", "*/5 * * * *"},
 		{"Every 15 minutes", "*/15 * * * *"},
