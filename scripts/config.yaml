@@ -1,6 +1,8 @@
 # Webux configuration
 # All settings can also be set via environment variables (WEBUX_*)
 
+# Listen address. Equivalent flat form: listen_addr: "0.0.0.0:8989"
+# An empty host binds all interfaces.
 server:
   host: "0.0.0.0"
   port: 8989

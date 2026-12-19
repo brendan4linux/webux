@@ -342,7 +342,10 @@ Runtime: **one binary + one SQLite file**. The binary is ~20–30 MB depending o
 `/etc/webux/config.yaml` (created by installer, or pass `--config /path/to/config.yaml`):
 
 ```yaml
-listen_addr: ":8989"          # Default port — change here or in Settings UI
+server:
+  host: "0.0.0.0"             # Interface to bind — empty binds all interfaces
+  port: 8989                  # Change here or in Settings UI
+
 data_dir: "/var/lib/webux"    # SQLite DB and other runtime data
 
 tls_cert_file: ""             # Leave blank for auto-generated self-signed cert
@@ -351,11 +354,22 @@ tls_key_file:  ""             # Or set paths to your own cert/key (Let's Encrypt
 log:
   level: "info"               # debug | info | warn | error
 
+files:
+  root: "/home"               # Subtree the file manager may access
+
 auth:
   bypass_token: ""            # SSO bypass — leave blank to disable
   jwt_secret: ""              # Leave blank — auto-generated on first run
   disabled: false             # Set to true for dev (or use --no-auth flag)
+  allowed_users: []           # If non-empty, only these Unix users may log in
 ```
+
+The listen address and log level each accept a flat spelling as well —
+`listen_addr: "0.0.0.0:8989"` and `log_level: "info"`. When both spellings are
+present the nested `server:` / `log:` blocks win.
+
+Unknown keys are rejected: Webux refuses to start and names the offending key,
+rather than silently ignoring a setting you believe is active.
 
 All settings can also be set via environment variables:
 

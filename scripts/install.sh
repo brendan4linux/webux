@@ -136,7 +136,7 @@ if [ ! -f "$CONFIG_DIR/config.yaml" ]; then
 # Webux configuration
 server:
   host: "0.0.0.0"
-  port: 9090
+  port: 8989
 data_dir: "$DATA_DIR"
 log:
   level: "info"
@@ -247,6 +247,6 @@ fi
 
 # ── Done ──────────────────────────────────────────────────
 printf "\n${GREEN}${BOLD}  Webux $VERSION installed successfully!${NC}\n"
-printf "  Panel:  ${BOLD}http://$(hostname -I | awk '{print $1}'):9090${NC}\n"
+printf "  Panel:  ${BOLD}https://$(hostname -I | awk '{print $1}'):8989${NC}\n"
 printf "  Config: $CONFIG_DIR/config.yaml\n"
 printf "  Data:   $DATA_DIR\n\n"

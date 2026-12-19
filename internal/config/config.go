@@ -1,9 +1,20 @@
 package config
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"os"
+	"strconv"
 
 	"gopkg.in/yaml.v3"
+)
+
+const (
+	defaultPort       = 8989
+	defaultListenAddr = ":8989"
 )
 
 // Config holds all runtime configuration for Webux.
@@ -16,6 +27,30 @@ type Config struct {
 	LearnMode   bool        `yaml:"learn_mode"`
 	Auth        AuthConfig  `yaml:"auth"`
 	Files       FilesConfig `yaml:"files"`
+
+	// Server is the nested `server: {host, port}` spelling of ListenAddr.
+	// Read via normalize — the rest of the program uses ListenAddr.
+	Server ServerConfig `yaml:"server"`
+
+	// Log is the nested `log: {level}` spelling of LogLevel.
+	// Read via normalize — the rest of the program uses LogLevel.
+	Log LogConfig `yaml:"log"`
+}
+
+// ServerConfig is the nested spelling of ListenAddr. Host and port are split
+// for readability; normalize joins them back into ListenAddr.
+type ServerConfig struct {
+	// Host is the interface to bind. Empty binds all interfaces.
+	Host string `yaml:"host"`
+
+	// Port is the TCP port to listen on. Zero means "unset" — the port from
+	// listen_addr is kept, or 8989 if that is unset too.
+	Port int `yaml:"port"`
+}
+
+// LogConfig is the nested spelling of LogLevel.
+type LogConfig struct {
+	Level string `yaml:"level"`
 }
 
 // FilesConfig restricts the file manager to a subtree.
@@ -55,9 +90,14 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	if err == nil {
-		if err := yaml.Unmarshal(data, cfg); err != nil {
-			return nil, err
+		// KnownFields makes a misspelled or obsolete key a startup error
+		// rather than a setting that is silently ignored.
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		dec.KnownFields(true)
+		if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
+		cfg.normalize()
 	}
 
 	// Environment overrides
@@ -77,9 +117,33 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
+// normalize folds the nested server/log blocks into the flat ListenAddr and
+// LogLevel fields that the rest of the program reads. Both spellings are
+// accepted: the nested keys win when present, and the flat keys stay
+// supported so existing /etc/webux/config.yaml files keep working.
+func (c *Config) normalize() {
+	if c.Server.Host != "" || c.Server.Port != 0 {
+		port := c.Server.Port
+		if port == 0 {
+			// Host given without a port — keep the port listen_addr carries.
+			if _, p, err := net.SplitHostPort(c.ListenAddr); err == nil {
+				port, _ = strconv.Atoi(p)
+			}
+			if port == 0 {
+				port = defaultPort
+			}
+		}
+		c.ListenAddr = net.JoinHostPort(c.Server.Host, strconv.Itoa(port))
+	}
+
+	if c.Log.Level != "" {
+		c.LogLevel = c.Log.Level
+	}
+}
+
 func defaults() *Config {
 	return &Config{
-		ListenAddr: ":8989",
+		ListenAddr: defaultListenAddr,
 		DataDir:    "/var/lib/webux",
 		LogLevel:   "info",
 		LearnMode:  true,
