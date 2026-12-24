@@ -99,11 +99,10 @@ done
 # ── Package function ──────────────────────────────────────────────────────
 package_arch() {
     ARCH="$1"
-    # Local arch: use the staged PAM/full build. Other arches: prefer the
-    # standard cross-compiled binary; fall back to the -full- variant.
-    if [ "$ARCH" = "$LOCAL_ARCH" ] && [ -f "$RELEASE/webux-full-linux-$ARCH" ]; then
-        BINARY="$RELEASE/webux-full-linux-$ARCH"
-    elif [ -f "$RELEASE/webux-linux-$ARCH" ]; then
+    # Always prefer the static cross-compiled binary (CGO_ENABLED=0).
+    # The PAM build (CGO_ENABLED=1) must NOT be used here — it links against
+    # the builder's glibc and will fail on older distros (e.g. Ubuntu 20.04).
+    if [ -f "$RELEASE/webux-linux-$ARCH" ]; then
         BINARY="$RELEASE/webux-linux-$ARCH"
     else
         BINARY="$RELEASE/webux-full-linux-$ARCH"
