@@ -239,25 +239,38 @@ func parseUFWNumbered(out string) []Rule {
 }
 
 func (m *Manager) ufwAllow(rule Rule) (string, error) {
-	var args []string
 	action := "allow"
 	if strings.ToLower(rule.Action) == "deny" || strings.ToLower(rule.Action) == "drop" {
 		action = "deny"
 	}
 
+	var args []string
 	args = append(args, action)
-	if rule.Protocol != "" && rule.Protocol != "any" {
-		if rule.Port != "" {
-			args = append(args, rule.Port+"/"+rule.Protocol)
-		} else {
-			args = append(args, "proto", rule.Protocol)
-		}
-	} else if rule.Port != "" {
-		args = append(args, rule.Port)
+
+	// Explicit direction for OUTPUT rules (outbound blocking from Service Map).
+	chain := strings.ToUpper(rule.Chain)
+	if chain == "OUTPUT" {
+		args = append(args, "out")
+	} else if chain == "INPUT" {
+		args = append(args, "in")
 	}
 
+	// Source and destination addresses.
 	if rule.SrcIP != "" {
-		args = append([]string{"from", rule.SrcIP}, args...)
+		args = append(args, "from", rule.SrcIP)
+	}
+	if rule.DstIP != "" {
+		args = append(args, "to", rule.DstIP)
+	}
+
+	// Port + protocol.
+	if rule.Port != "" {
+		args = append(args, "port", rule.Port)
+		if rule.Protocol != "" && rule.Protocol != "any" {
+			args = append(args, "proto", rule.Protocol)
+		}
+	} else if rule.Protocol != "" && rule.Protocol != "any" {
+		args = append(args, "proto", rule.Protocol)
 	}
 
 	if rule.Comment != "" {
@@ -351,10 +364,11 @@ func parseNFTRules(lines []string) []Rule {
 }
 
 var (
-	nftIdentRe         = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
-	nftPortRe          = regexp.MustCompile(`^\d{1,5}(-\d{1,5})?$`)
-	nftAllowedActions  = map[string]bool{"accept": true, "drop": true, "reject": true}
-	nftAllowedProtos   = map[string]bool{"tcp": true, "udp": true, "ip": true, "ip6": true, "inet": true}
+	nftIdentRe        = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+	nftPortRe         = regexp.MustCompile(`^\d{1,5}(-\d{1,5})?$`)
+	nftIPRe           = regexp.MustCompile(`^[0-9a-fA-F:.]+(/\d{1,3})?$`)
+	nftAllowedActions = map[string]bool{"accept": true, "drop": true, "reject": true}
+	nftAllowedProtos  = map[string]bool{"tcp": true, "udp": true, "ip": true, "ip6": true, "inet": true}
 )
 
 // verdict maps the UI's ufw-style actions (allow/deny) to the netfilter
@@ -396,9 +410,13 @@ func (m *Manager) nftAdd(rule Rule) (string, error) {
 		return "", fmt.Errorf("nft: invalid table name %q", table)
 	}
 
-	chain := rule.Chain
+	chain := strings.ToLower(rule.Chain)
 	if chain == "" {
-		chain = "input"
+		if rule.DstIP != "" {
+			chain = "output"
+		} else {
+			chain = "input"
+		}
 	}
 	if !nftIdentRe.MatchString(chain) {
 		return "", fmt.Errorf("nft: invalid chain name %q", chain)
@@ -415,6 +433,18 @@ func (m *Manager) nftAdd(rule Rule) (string, error) {
 
 	// Build structured argv — no shell involved
 	args := []string{"add", "rule", tableFamily, table, chain}
+	if rule.SrcIP != "" {
+		if !nftIPRe.MatchString(rule.SrcIP) {
+			return "", fmt.Errorf("nft: invalid src_ip %q", rule.SrcIP)
+		}
+		args = append(args, "ip", "saddr", rule.SrcIP)
+	}
+	if rule.DstIP != "" {
+		if !nftIPRe.MatchString(rule.DstIP) {
+			return "", fmt.Errorf("nft: invalid dst_ip %q", rule.DstIP)
+		}
+		args = append(args, "ip", "daddr", rule.DstIP)
+	}
 	if rule.Port != "" {
 		args = append(args, proto, "dport", rule.Port)
 	}
@@ -482,9 +512,13 @@ func parseIPTablesLines(lines []string) []Rule {
 }
 
 func (m *Manager) iptablesAdd(rule Rule) (string, error) {
-	chain := rule.Chain
+	chain := strings.ToUpper(rule.Chain)
 	if chain == "" {
-		chain = "INPUT"
+		if rule.DstIP != "" {
+			chain = "OUTPUT"
+		} else {
+			chain = "INPUT"
+		}
 	}
 	action := strings.ToUpper(verdict(rule.Action))
 	if !nftAllowedActions[strings.ToLower(action)] {
@@ -497,6 +531,9 @@ func (m *Manager) iptablesAdd(rule Rule) (string, error) {
 	}
 	if rule.SrcIP != "" {
 		args = append(args, "-s", rule.SrcIP)
+	}
+	if rule.DstIP != "" {
+		args = append(args, "-d", rule.DstIP)
 	}
 	if rule.Port != "" {
 		args = append(args, "--dport", rule.Port)

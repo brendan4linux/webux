@@ -142,7 +142,7 @@ package_arch() {
         --license "AGPL-3.0" \
         --maintainer "Brendan <brendan4linux@github.com>" \
         --category admin \
-        --depends "libxcrypt2 | libcrypt1 | libc6" \
+        --no-depends \
         --deb-no-default-config-files \
         --deb-systemd "$SCRIPTS/webux.service" \
         --after-install "$SCRIPTS/pkg-postinstall.sh" \
@@ -166,7 +166,7 @@ package_arch() {
         --license "AGPL-3.0" \
         --maintainer "Brendan <brendan4linux@github.com>" \
         --category "Applications/System" \
-        --depends "libxcrypt" \
+        --no-depends \
         --after-install "$SCRIPTS/pkg-postinstall.sh" \
         --after-upgrade "$SCRIPTS/pkg-postinstall.sh" \
         --config-files "/etc/webux/config.yaml" \
@@ -188,7 +188,7 @@ package_arch() {
             --description "Webux Linux Management Panel" \
             --url "https://github.com/brendan4linux/webux" \
             --license "AGPL-3.0" \
-            --depends "libxcrypt" \
+            --no-depends \
             --after-install "$SCRIPTS/pkg-postinstall.sh" \
             --after-upgrade "$SCRIPTS/pkg-postinstall.sh" \
             --config-files "etc/webux/config.yaml" \

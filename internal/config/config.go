@@ -79,6 +79,15 @@ type AuthConfig struct {
 	// even with correct credentials. Recommended for multi-user hosts.
 	// Example: ["bdubs", "ops-team"]
 	AllowedUsers []string `yaml:"allowed_users"`
+
+	// RequireLocalLogin — when true (default), Vanguard bypass-token requests
+	// that specify X-Webux-Act-As must name a user that exists locally on this
+	// host. Set to false to allow remote SSO users with no local account.
+	RequireLocalLogin *bool `yaml:"require_local_login"`
+
+	// SessionTimeoutHours — how long a login session lasts before the user must
+	// re-authenticate. Defaults to 24. Can also be changed live via the Settings UI.
+	SessionTimeoutHours int `yaml:"session_timeout_hours"`
 }
 
 // Load reads config from a YAML file, then overlays environment variables.

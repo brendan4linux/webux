@@ -3,6 +3,12 @@
   import { api } from '$lib/api';
   import CLIEchoPane from '$components/CLIEchoPane.svelte';
 
+  interface Hog {
+    name: string; username: string; sample_count: number;
+    avg_cpu: number; max_cpu: number; avg_mem_kb: number;
+    io_read_12h_b: number; io_write_12h_b: number; is_hog: boolean;
+  }
+
   interface Process {
     pid: number; ppid: number; name: string; cmdline: string;
     state: string; state_name: string; username: string; uid: number;
@@ -12,6 +18,7 @@
   }
 
   let procs: Process[] = $state([]);
+  let hogs: Hog[] = $state([]);
   let loading = $state(true);
   let scanning = $state(false);
   let error = $state('');
@@ -31,6 +38,13 @@
       procs = res.processes ?? [];
     } catch(e: any) { error = e.message; }
     finally { loading = false; scanning = false; }
+  }
+
+  async function loadHogs() {
+    try {
+      const res = await api.get<any>('/api/processes/hogs');
+      hogs = res.hogs ?? [];
+    } catch { /* hogs panel is non-critical */ }
   }
 
   function toggleSort(field: string) {
@@ -64,6 +78,14 @@
       || p.cmdline.toLowerCase().includes(t);
   }));
 
+  function fmtBytes(b: number): string {
+    if (!b || b <= 0) return '—';
+    if (b > 1024 ** 3) return (b / 1024 ** 3).toFixed(1) + ' GB';
+    if (b > 1024 ** 2) return (b / 1024 ** 2).toFixed(1) + ' MB';
+    if (b > 1024) return (b / 1024).toFixed(1) + ' KB';
+    return b + ' B';
+  }
+
   function fmtMem(kb: number): string {
     if (kb > 1024 * 1024) return (kb / 1024 / 1024).toFixed(1) + ' GB';
     if (kb > 1024) return (kb / 1024).toFixed(1) + ' MB';
@@ -85,7 +107,7 @@
     return 'var(--text-secondary)';
   }
 
-  onMount(load);
+  onMount(() => { load(); loadHogs(); });
   onDestroy(() => { if (refreshTimer) clearInterval(refreshTimer); });
 </script>
 
@@ -111,6 +133,51 @@
   {#if error}
     <div class="alert alert-error" style="margin-bottom:1rem">{error}</div>
   {/if}
+  <!-- Resource Hogs panel (populated after ~60s of sampling) -->
+  {#if hogs.length > 0}
+    <div class="card hogs-card">
+      <div class="hogs-header">
+        <span class="hogs-title">Resource Hogs</span>
+        <span class="hogs-window">past 12 hours · top {hogs.length}</span>
+        <button class="btn btn-ghost" style="font-size:0.72rem;margin-left:auto" onclick={loadHogs}>⟳</button>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="data-table" style="font-size:0.76rem">
+          <thead>
+            <tr>
+              <th>Process</th><th>User</th>
+              <th class="right">Avg CPU</th><th class="right">Peak CPU</th>
+              <th class="right">Avg RAM</th>
+              <th class="right">12h Read</th><th class="right">12h Write</th>
+              <th class="right">Samples</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each hogs as h}
+              <tr class:hog-flagged={h.is_hog}>
+                <td class="mono" style="font-weight:600">{h.name}</td>
+                <td class="mono" style="font-size:0.7rem;color:var(--text-secondary)">{h.username}</td>
+                <td class="right">
+                  <span class="mono" style="font-weight:600;color:{h.avg_cpu > 75 ? 'var(--red)' : h.avg_cpu > 30 ? 'var(--yellow)' : 'var(--text-primary)'}">
+                    {h.avg_cpu.toFixed(1)}%
+                  </span>
+                </td>
+                <td class="right mono" style="font-size:0.72rem;color:var(--text-secondary)">{h.max_cpu.toFixed(1)}%</td>
+                <td class="right mono" style="font-size:0.72rem">{fmtMem(h.avg_mem_kb)}</td>
+                <td class="right mono" style="font-size:0.72rem;color:var(--text-secondary)">{fmtBytes(h.io_read_12h_b)}</td>
+                <td class="right mono" style="font-size:0.72rem;color:var(--text-secondary)">{fmtBytes(h.io_write_12h_b)}</td>
+                <td class="right mono" style="font-size:0.7rem;color:var(--text-tertiary)">{h.sample_count}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+      {#if hogs.filter(h => h.is_hog).length === 0}
+        <p class="hogs-note">No processes averaging above 75% CPU in the past 12 hours.</p>
+      {/if}
+    </div>
+  {/if}
+
   <div class="filter-bar">
     <input class="search-input" style="max-width:320px" type="search"
       placeholder="Filter by name, PID, user, cmdline…" bind:value={filterText} />
@@ -193,6 +260,13 @@
 
 <style>
 .proc-page { max-width:1300px; padding-bottom:220px; }
+.hogs-card { padding: 1rem; margin-bottom: 0.75rem; }
+.hogs-header { display: flex; align-items: center; gap: 0.625rem; margin-bottom: 0.75rem; }
+.hogs-title { font-size: 0.88rem; font-weight: 600; }
+.hogs-window { font-size: 0.72rem; color: var(--text-tertiary); }
+.hogs-note { font-size: 0.72rem; color: var(--text-tertiary); margin: 0.5rem 0 0; }
+.hog-flagged td:first-child::before { content: '🔥 '; }
+.right { text-align: right; }
 .filter-bar { display:flex; gap:0.75rem; align-items:center; margin-bottom:0.75rem; }
 .auto-refresh { display:flex; align-items:center; gap:0.375rem; font-size:0.78rem; color:var(--text-secondary); cursor:pointer; }
 .proc-table { font-size:0.78rem; }

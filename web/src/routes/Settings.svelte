@@ -17,6 +17,8 @@
   // Auth
   let bypassToken = $state('');
   let showBypassToken = $state(false);
+  let requireLocalLogin = $state(true);
+  let sessionTimeoutHours = $state(24);
   let whoami = $state<any>(null);
 
   // Health checks
@@ -40,7 +42,11 @@
       whoami = whoRes;
       if (ansRes) { ansibleDir = ansRes.playbook_dir ?? '/etc/ansible'; ansibleInventory = ansRes.inventory ?? '/etc/ansible/hosts'; }
       if (portRes?.port) port = portRes.port;
-      if (bypassRes) bypassToken = bypassRes.bypass_token ?? '';
+      if (bypassRes) {
+        bypassToken = bypassRes.bypass_token ?? '';
+        requireLocalLogin = bypassRes.require_local_login ?? true;
+        sessionTimeoutHours = bypassRes.session_timeout_hours ?? 24;
+      }
       if (hcRes?.checks) healthChecks = hcRes.checks;
     } catch(e: any) { error = e.message; }
     finally { loading = false; }
@@ -52,7 +58,7 @@
       await Promise.all([
         api.put('/api/ansible/settings', { playbook_dir: ansibleDir, inventory: ansibleInventory }),
         api.put('/api/settings/server', { port }),
-        api.put('/api/settings/auth', { bypass_token: bypassToken }),
+        api.put('/api/settings/auth', { bypass_token: bypassToken, require_local_login: requireLocalLogin, session_timeout_hours: sessionTimeoutHours }),
       ]);
       saved = true;
       setTimeout(() => saved = false, 3000);
@@ -192,6 +198,22 @@
           {:else}
             <span class="field-hint">Your SSO system must pass the token via the <code class="mono">X-Webux-Token</code> request header</span>
           {/if}
+        </div>
+        <div class="form-row" style="grid-column:1/-1">
+          <label style="display:flex;align-items:center;gap:0.625rem;cursor:pointer">
+            <input type="checkbox" bind:checked={requireLocalLogin} />
+            <span>Require local login for Vanguard connections</span>
+          </label>
+          <span class="field-hint">
+            When enabled (default), Vanguard's <code class="mono">X-Webux-Act-As</code> user must exist as a local account
+            on this host. Disable if you use remote-only SSO users.
+          </span>
+        </div>
+        <div class="form-row">
+          <label for="sess-timeout">Session timeout (hours)</label>
+          <input id="sess-timeout" class="search-input mono" style="max-width:120px"
+            type="number" min="1" max="720" bind:value={sessionTimeoutHours} />
+          <span class="field-hint">How long a login session lasts before re-authentication is required. Default: 24h.</span>
         </div>
       </div>
     </div>

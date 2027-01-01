@@ -17,6 +17,8 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	osuser "os/user"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,7 +40,6 @@ func ClaimsFromContext(ctx context.Context) *Claims {
 const (
 	jwtHeader     = `{"alg":"HS256","typ":"JWT"}`
 	sessionCookie = "webux_session"
-	sessionTTL    = 24 * time.Hour
 )
 
 // Claims is the JWT payload.
@@ -51,10 +52,12 @@ type Claims struct {
 
 // ManagerConfig configures the auth Manager.
 type ManagerConfig struct {
-	JWTSecret    []byte
-	BypassToken  string
-	DB           *sql.DB  // required for server-side session revocation
-	AllowedUsers []string // if non-empty, only these usernames may authenticate
+	JWTSecret           []byte
+	BypassToken         string
+	DB                  *sql.DB  // required for server-side session revocation
+	AllowedUsers        []string // if non-empty, only these usernames may authenticate
+	SessionTimeoutHours int      // 0 = use DB or default 24h
+	RequireLocalLogin   *bool    // nil = use DB or default true
 }
 
 // Manager handles authentication and session management.
@@ -64,9 +67,22 @@ type Manager struct {
 	db           *sql.DB
 	allowedUsers map[string]bool
 
+	// SSO bypass token — re-read from DB every 30s
 	tokenMu     sync.RWMutex
 	tokenCache  string
 	tokenExpiry time.Time
+
+	// Session TTL — re-read from DB every 30s
+	sessttlMu      sync.RWMutex
+	sessttlCache   time.Duration // 0 = not yet cached
+	sessttlExpiry  time.Time
+	sessttlDefault time.Duration // from startup config
+
+	// Require local login for Act-As bypass — re-read from DB every 30s
+	reqLoginMu      sync.RWMutex
+	reqLoginCache   bool
+	reqLoginExpiry  time.Time
+	reqLoginDefault bool // from startup config (default true)
 
 	handoffs handoffStore
 }
@@ -82,11 +98,24 @@ func NewManager(cfg ManagerConfig) *Manager {
 	for _, u := range cfg.AllowedUsers {
 		allowed[u] = true
 	}
+
+	sessttlDefault := time.Duration(cfg.SessionTimeoutHours) * time.Hour
+	if sessttlDefault <= 0 {
+		sessttlDefault = 24 * time.Hour
+	}
+
+	reqLoginDefault := true
+	if cfg.RequireLocalLogin != nil {
+		reqLoginDefault = *cfg.RequireLocalLogin
+	}
+
 	return &Manager{
-		jwtSecret:    cfg.JWTSecret,
-		bypassToken:  cfg.BypassToken,
-		db:           cfg.DB,
-		allowedUsers: allowed,
+		jwtSecret:       cfg.JWTSecret,
+		bypassToken:     cfg.BypassToken,
+		db:              cfg.DB,
+		allowedUsers:    allowed,
+		sessttlDefault:  sessttlDefault,
+		reqLoginDefault: reqLoginDefault,
 	}
 }
 
@@ -108,7 +137,7 @@ func (m *Manager) issueToken(username string) (string, error) {
 		return "", fmt.Errorf("session id: %w", err)
 	}
 	now := time.Now()
-	exp := now.Add(sessionTTL)
+	exp := now.Add(m.getSessionTTL())
 	claims := Claims{
 		Username:  username,
 		JTI:       jti,
@@ -208,7 +237,7 @@ func (m *Manager) SetCookie(w http.ResponseWriter, token string) {
 		HttpOnly: true,
 		Secure:   true,
 		SameSite: http.SameSiteStrictMode,
-		MaxAge:   int(sessionTTL.Seconds()),
+		MaxAge:   int(m.getSessionTTL().Seconds()),
 	})
 }
 
@@ -233,6 +262,70 @@ func (m *Manager) TokenFromRequest(r *http.Request) string {
 		return strings.TrimPrefix(a, "Bearer ")
 	}
 	return ""
+}
+
+// getSessionTTL returns the current session duration, re-reading from the DB every
+// 30 seconds so changes saved via the Settings UI take effect without a restart.
+func (m *Manager) getSessionTTL() time.Duration {
+	m.sessttlMu.RLock()
+	if m.sessttlCache > 0 && time.Now().Before(m.sessttlExpiry) {
+		v := m.sessttlCache
+		m.sessttlMu.RUnlock()
+		return v
+	}
+	m.sessttlMu.RUnlock()
+
+	m.sessttlMu.Lock()
+	defer m.sessttlMu.Unlock()
+	if m.sessttlCache > 0 && time.Now().Before(m.sessttlExpiry) {
+		return m.sessttlCache
+	}
+
+	ttl := m.sessttlDefault
+	if m.db != nil {
+		var s string
+		if err := m.db.QueryRow(`SELECT value FROM webux_settings WHERE key = 'auth.session_timeout_hours'`).Scan(&s); err == nil && s != "" {
+			if h, err := strconv.Atoi(s); err == nil && h > 0 {
+				ttl = time.Duration(h) * time.Hour
+			}
+		}
+	}
+	m.sessttlCache = ttl
+	m.sessttlExpiry = time.Now().Add(30 * time.Second)
+	return ttl
+}
+
+// getRequireLocalLogin returns whether bypass-token Act-As users must have a
+// local account, re-reading from the DB every 30 seconds.
+func (m *Manager) getRequireLocalLogin() bool {
+	m.reqLoginMu.RLock()
+	if time.Now().Before(m.reqLoginExpiry) {
+		v := m.reqLoginCache
+		m.reqLoginMu.RUnlock()
+		return v
+	}
+	m.reqLoginMu.RUnlock()
+
+	m.reqLoginMu.Lock()
+	defer m.reqLoginMu.Unlock()
+	if time.Now().Before(m.reqLoginExpiry) {
+		return m.reqLoginCache
+	}
+
+	v := m.reqLoginDefault
+	if m.db != nil {
+		var s string
+		if err := m.db.QueryRow(`SELECT value FROM webux_settings WHERE key = 'auth.require_local_login'`).Scan(&s); err == nil && s != "" {
+			if s == "false" || s == "0" {
+				v = false
+			} else if s == "true" || s == "1" {
+				v = true
+			}
+		}
+	}
+	m.reqLoginCache = v
+	m.reqLoginExpiry = time.Now().Add(30 * time.Second)
+	return v
 }
 
 // getBypassToken returns the current bypass token, re-reading from the DB every
@@ -374,6 +467,11 @@ func (m *Manager) checkActAs(user string) error {
 	}
 	if len(m.allowedUsers) > 0 && !m.allowedUsers[user] {
 		return fmt.Errorf("user %q is not in this server's allowed_users", user)
+	}
+	if m.getRequireLocalLogin() {
+		if _, err := osuser.Lookup(user); err != nil {
+			return fmt.Errorf("user %q does not have local login access to this host (set require_local_login: false in settings to allow remote-only users)", user)
+		}
 	}
 	return nil
 }
