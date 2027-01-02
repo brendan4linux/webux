@@ -256,8 +256,11 @@ func (m *Manager) ufwAllow(rule Rule) (string, error) {
 	}
 
 	// Source and destination addresses.
+	// Emit explicit "from any" for outbound rules so UFW doesn't misread direction.
 	if rule.SrcIP != "" {
 		args = append(args, "from", rule.SrcIP)
+	} else if rule.DstIP != "" {
+		args = append(args, "from", "any")
 	}
 	if rule.DstIP != "" {
 		args = append(args, "to", rule.DstIP)
@@ -273,14 +276,17 @@ func (m *Manager) ufwAllow(rule Rule) (string, error) {
 		args = append(args, "proto", rule.Protocol)
 	}
 
-	if rule.Comment != "" {
-		args = append(args, "comment", rule.Comment)
-	}
+	// Omit "comment" — it can fail on some UFW/nftables combinations.
+	// The CLI command is surfaced to the user via the API response instead.
 
 	cmd := "ufw " + strings.Join(args, " ")
 	fullArgs := append([]string{"ufw"}, args...)
-	if err := exec.Command(fullArgs[0], fullArgs[1:]...).Run(); err != nil {
-		return "", fmt.Errorf("ufw: %w", err)
+	if out, err := exec.Command(fullArgs[0], fullArgs[1:]...).CombinedOutput(); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			return "", fmt.Errorf("ufw: %w", err)
+		}
+		return "", fmt.Errorf("ufw: %s", msg)
 	}
 	return cmd, nil
 }

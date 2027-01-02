@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { routeParam } from '$lib/route';
+  import CLIEchoPane from '$components/CLIEchoPane.svelte';
 
   // ── Types ──────────────────────────────────────────────────────────────────
   interface OutboundConn {
@@ -636,11 +637,12 @@
       {/if}
     </div>
   {/if}
+  <CLIEchoPane context="firewall" />
 </div>
 
 <style>
 /* ── Layout ── */
-.page { padding: 1.5rem 2rem; max-width: 1400px; }
+.page { padding: 1.5rem 2rem 220px; max-width: 1400px; }
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 1.5rem; gap: 1rem; }
 .header-left { display: flex; flex-direction: column; gap: 0.25rem; }
 .header-right { display: flex; align-items: center; gap: 0.75rem; flex-shrink: 0; }
