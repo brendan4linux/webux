@@ -12,13 +12,22 @@ import (
 )
 
 // execPrivileged runs a firewall-modifying command.
-// When already running as root it executes directly; otherwise it prepends
-// "sudo -n" so the binary can be run without a password via sudoers.
+// When running as root (the normal case for webux.service) it executes
+// directly. Otherwise it attempts passwordless sudo (-n); if that also
+// fails it surfaces a clear "run webux as root" message.
 func execPrivileged(name string, args ...string) ([]byte, error) {
 	if os.Geteuid() == 0 {
 		return exec.Command(name, args...).CombinedOutput()
 	}
-	return exec.Command("sudo", append([]string{"-n", name}, args...)...).CombinedOutput()
+	out, err := exec.Command("sudo", append([]string{"-n", name}, args...)...).CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if strings.Contains(msg, "password") || strings.Contains(msg, "sudoers") || msg == "" {
+			return nil, fmt.Errorf("%s requires root — run webux as root (the webux.service runs as root automatically; for dev use: sudo webux)", name)
+		}
+		return out, err
+	}
+	return out, nil
 }
 
 // Backend identifies which firewall tool is managing rules.
