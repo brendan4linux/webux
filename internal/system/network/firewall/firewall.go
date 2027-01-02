@@ -11,6 +11,16 @@ import (
 	"strings"
 )
 
+// execPrivileged runs a firewall-modifying command.
+// When already running as root it executes directly; otherwise it prepends
+// "sudo -n" so the binary can be run without a password via sudoers.
+func execPrivileged(name string, args ...string) ([]byte, error) {
+	if os.Geteuid() == 0 {
+		return exec.Command(name, args...).CombinedOutput()
+	}
+	return exec.Command("sudo", append([]string{"-n", name}, args...)...).CombinedOutput()
+}
+
 // Backend identifies which firewall tool is managing rules.
 type Backend string
 
@@ -111,7 +121,10 @@ func (m *Manager) DeleteRule(id string) (string, error) {
 	switch m.backend {
 	case BackendUFW:
 		cmd := fmt.Sprintf("ufw delete %s", id)
-		if err := exec.Command("ufw", "delete", id).Run(); err != nil {
+		if out, err := execPrivileged("ufw", "delete", id); err != nil {
+			if msg := strings.TrimSpace(string(out)); msg != "" {
+				return "", fmt.Errorf("ufw delete: %s", msg)
+			}
 			return "", fmt.Errorf("ufw delete: %w", err)
 		}
 		return cmd, nil
@@ -123,13 +136,19 @@ func (m *Manager) DeleteRule(id string) (string, error) {
 		}
 		cmd := fmt.Sprintf("nft delete rule %s %s %s handle %s", parts[0], parts[1], parts[2], parts[3])
 		args := []string{"delete", "rule", parts[0], parts[1], parts[2], "handle", parts[3]}
-		if err := exec.Command("nft", args...).Run(); err != nil {
+		if out, err := execPrivileged("nft", args...); err != nil {
+			if msg := strings.TrimSpace(string(out)); msg != "" {
+				return "", fmt.Errorf("nft delete: %s", msg)
+			}
 			return "", fmt.Errorf("nft delete: %w", err)
 		}
 		return cmd, nil
 	case BackendIPTables:
 		cmd := fmt.Sprintf("iptables -D INPUT %s", id)
-		if err := exec.Command("iptables", "-D", "INPUT", id).Run(); err != nil {
+		if out, err := execPrivileged("iptables", "-D", "INPUT", id); err != nil {
+			if msg := strings.TrimSpace(string(out)); msg != "" {
+				return "", fmt.Errorf("iptables delete: %s", msg)
+			}
 			return "", fmt.Errorf("iptables delete: %w", err)
 		}
 		return cmd, nil
@@ -142,7 +161,10 @@ func (m *Manager) DeleteRule(id string) (string, error) {
 func (m *Manager) Enable() (string, error) {
 	switch m.backend {
 	case BackendUFW:
-		if err := exec.Command("ufw", "--force", "enable").Run(); err != nil {
+		if out, err := execPrivileged("ufw", "--force", "enable"); err != nil {
+			if msg := strings.TrimSpace(string(out)); msg != "" {
+				return "", fmt.Errorf("%s", msg)
+			}
 			return "", err
 		}
 		return "ufw --force enable", nil
@@ -155,7 +177,10 @@ func (m *Manager) Enable() (string, error) {
 func (m *Manager) Disable() (string, error) {
 	switch m.backend {
 	case BackendUFW:
-		if err := exec.Command("ufw", "disable").Run(); err != nil {
+		if out, err := execPrivileged("ufw", "disable"); err != nil {
+			if msg := strings.TrimSpace(string(out)); msg != "" {
+				return "", fmt.Errorf("%s", msg)
+			}
 			return "", err
 		}
 		return "ufw disable", nil
@@ -280,8 +305,7 @@ func (m *Manager) ufwAllow(rule Rule) (string, error) {
 	// The CLI command is surfaced to the user via the API response instead.
 
 	cmd := "ufw " + strings.Join(args, " ")
-	fullArgs := append([]string{"ufw"}, args...)
-	if out, err := exec.Command(fullArgs[0], fullArgs[1:]...).CombinedOutput(); err != nil {
+	if out, err := execPrivileged("ufw", args...); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
 			return "", fmt.Errorf("ufw: %w", err)
@@ -457,7 +481,10 @@ func (m *Manager) nftAdd(rule Rule) (string, error) {
 	args = append(args, action)
 
 	cmd := "nft " + strings.Join(args, " ")
-	if err := exec.Command("nft", args...).Run(); err != nil {
+	if out, err := execPrivileged("nft", args...); err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return "", fmt.Errorf("nft: %s", msg)
+		}
 		return "", fmt.Errorf("nft add rule: %w", err)
 	}
 	return cmd, nil
@@ -550,7 +577,10 @@ func (m *Manager) iptablesAdd(rule Rule) (string, error) {
 	args = append(args, "-j", action)
 
 	cmd := "iptables " + strings.Join(args, " ")
-	if err := exec.Command("iptables", args...).Run(); err != nil {
+	if out, err := execPrivileged("iptables", args...); err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return "", fmt.Errorf("iptables: %s", msg)
+		}
 		return "", fmt.Errorf("iptables: %w", err)
 	}
 	return cmd, nil
