@@ -373,9 +373,10 @@ func (m *Manager) ufwAllow(rule Rule) (string, error) {
 // --- nftables ---------------------------------------------------------------
 
 func (m *Manager) nftStatus() (*Status, error) {
-	out, err := exec.Command("nft", "-j", "list", "ruleset").Output()
+	// Use -a to include rule handles so DeleteRule can target them precisely.
+	out, err := exec.Command("nft", "-a", "list", "ruleset").Output()
 	if err != nil {
-		// Try without JSON flag (older nft)
+		// Older nft without -a — handles won't be present, deletion may fail.
 		out, err = exec.Command("nft", "list", "ruleset").Output()
 		if err != nil {
 			return &Status{Backend: BackendNFTables, Active: false}, nil
@@ -387,19 +388,28 @@ func (m *Manager) nftStatus() (*Status, error) {
 
 	return &Status{
 		Backend:  BackendNFTables,
-		Active:   len(rules) > 0,
+		Active:   true, // nftables is active whenever the binary works
 		Rules:    rules,
 		RawLines: lines,
 	}, nil
 }
 
+var (
+	nftRuleDstIP  = regexp.MustCompile(`ip daddr (\S+)`)
+	nftRuleSrcIP  = regexp.MustCompile(`ip saddr (\S+)`)
+	nftRuleDport  = regexp.MustCompile(`\b(tcp|udp|icmp)\s+dport\s+(\S+)`)
+	nftRuleAction = regexp.MustCompile(`\b(accept|drop|reject)\b`)
+	nftRuleHandle = regexp.MustCompile(`#\s*handle\s+(\d+)`)
+)
+
 func parseNFTRules(lines []string) []Rule {
 	var rules []Rule
 	var currentTable, currentChain, currentFamily string
 
-	for i, line := range lines {
+	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 
+		// Track table context — always, even inside UFW chains.
 		if strings.HasPrefix(trimmed, "table") {
 			parts := strings.Fields(trimmed)
 			if len(parts) >= 3 {
@@ -407,47 +417,64 @@ func parseNFTRules(lines []string) []Rule {
 				currentTable = parts[2]
 				currentChain = ""
 			}
-		} else if strings.HasPrefix(trimmed, "chain") {
+			continue
+		}
+		// Track chain context.
+		if strings.HasPrefix(trimmed, "chain") {
 			parts := strings.Fields(trimmed)
 			if len(parts) >= 2 {
 				currentChain = parts[1]
 			}
-		} else if strings.HasPrefix(currentChain, "ufw") {
-			// Skip UFW's internal chains (ufw-before-output, ufw-after-input, etc.)
-			// — they're managed by UFW, not user-added rules.
 			continue
-		} else if strings.Contains(trimmed, "accept") || strings.Contains(trimmed, "drop") ||
-			strings.Contains(trimmed, "reject") || strings.Contains(trimmed, "return") {
-			action := "accept"
-			if strings.Contains(trimmed, "drop") {
-				action = "drop"
-			} else if strings.Contains(trimmed, "reject") {
-				action = "reject"
-			}
-
-			rule := Rule{
-				ID:     fmt.Sprintf("%s %s %s %d", currentTable, currentFamily, currentChain, i),
-				Table:  currentTable,
-				Chain:  currentChain,
-				Action: action,
-				Raw:    line,
-			}
-
-			// Best-effort port extraction
-			if idx := strings.Index(trimmed, "dport"); idx >= 0 {
-				rest := strings.Fields(trimmed[idx:])
-				if len(rest) >= 2 {
-					rule.Port = rest[1]
-				}
-			}
-			if strings.Contains(trimmed, "tcp") {
-				rule.Protocol = "tcp"
-			} else if strings.Contains(trimmed, "udp") {
-				rule.Protocol = "udp"
-			}
-
-			rules = append(rules, rule)
 		}
+
+		// Skip UFW's own internal chains (ufw-before-output, ufw-after-input, …)
+		if strings.HasPrefix(currentChain, "ufw") {
+			continue
+		}
+		// Skip chain-type/policy declarations and structural lines.
+		if strings.HasPrefix(trimmed, "type ") || trimmed == "{" || trimmed == "}" || trimmed == "" {
+			continue
+		}
+
+		actionMatch := nftRuleAction.FindString(trimmed)
+		if actionMatch == "" {
+			continue
+		}
+		// Skip bare default-policy lines (no match criteria — just "accept" or "drop").
+		hasCriteria := strings.Contains(trimmed, "daddr") ||
+			strings.Contains(trimmed, "saddr") ||
+			strings.Contains(trimmed, "dport") ||
+			strings.Contains(trimmed, "sport")
+		if !hasCriteria {
+			continue
+		}
+
+		// Extract handle for deletion ("# handle N" at end of line).
+		handle := ""
+		if m := nftRuleHandle.FindStringSubmatch(trimmed); len(m) > 1 {
+			handle = m[1]
+		}
+
+		rule := Rule{
+			// ID format matches DeleteRule(): "<table> <family> <chain> <handle>"
+			ID:     fmt.Sprintf("%s %s %s %s", currentTable, currentFamily, currentChain, handle),
+			Table:  currentTable,
+			Chain:  currentChain,
+			Action: actionMatch,
+			Raw:    line,
+		}
+		if m := nftRuleDstIP.FindStringSubmatch(trimmed); len(m) > 1 {
+			rule.DstIP = m[1]
+		}
+		if m := nftRuleSrcIP.FindStringSubmatch(trimmed); len(m) > 1 {
+			rule.SrcIP = m[1]
+		}
+		if m := nftRuleDport.FindStringSubmatch(trimmed); len(m) > 2 {
+			rule.Protocol = m[1]
+			rule.Port = m[2]
+		}
+		rules = append(rules, rule)
 	}
 	return rules
 }
