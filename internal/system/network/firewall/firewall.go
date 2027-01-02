@@ -115,7 +115,19 @@ func (m *Manager) GetStatus() (*Status, error) {
 func (m *Manager) AddRule(rule Rule) (string, error) {
 	switch m.backend {
 	case BackendUFW:
-		return m.ufwAllow(rule)
+		cmd, err := m.ufwAllow(rule)
+		if err != nil {
+			// UFW can fail on Arch/CachyOS even as root (AppArmor restricts
+			// Python writing /etc/ufw/user.rules). Fall through to nftables or
+			// iptables if available — on Arch, UFW wraps nftables anyway.
+			if commandExists("nft") {
+				return m.nftAdd(rule)
+			}
+			if commandExists("iptables") {
+				return m.iptablesAdd(rule)
+			}
+		}
+		return cmd, err
 	case BackendNFTables:
 		return m.nftAdd(rule)
 	case BackendIPTables:
