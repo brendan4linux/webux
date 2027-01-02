@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { routeParam } from '$lib/route';
+  import CLIEchoPane from '$components/CLIEchoPane.svelte';
 
   // ── Types ──────────────────────────────────────────────────────────────────
   interface OutboundConn {
@@ -72,6 +73,71 @@
 
   let searchQuery = $state('');
   let expandedService = $state<number | null>(null);
+
+  // ── Firewall block modal ────────────────────────────────────────────────────
+  interface BlockRule {
+    chain: string; dst_ip: string; port: string; protocol: string;
+    action: string; comment: string;
+  }
+  interface BlockModal {
+    type: 'process' | 'dest';
+    label: string;
+    rules: BlockRule[];
+  }
+  let blockModal = $state<BlockModal | null>(null);
+  let blocking = $state(false);
+  let blockResult = $state<{ok: boolean; msg: string} | null>(null);
+
+  function openBlockProcess(srcProcess: string) {
+    const rules: BlockRule[] = connections
+      .filter(c => c.src_process === srcProcess)
+      .map(c => ({
+        chain: 'OUTPUT', dst_ip: c.dst_ip, port: String(c.dst_port),
+        protocol: c.protocol || 'tcp', action: 'deny',
+        comment: `webux: block ${srcProcess} → ${c.dst_ip}`,
+      }));
+    blockModal = { type: 'process', label: srcProcess, rules };
+    blockResult = null;
+  }
+
+  function openBlockDest(c: ConnectionStat) {
+    blockModal = {
+      type: 'dest',
+      label: `${c.dst_ip}:${c.dst_port}`,
+      rules: [{
+        chain: 'OUTPUT', dst_ip: c.dst_ip, port: String(c.dst_port),
+        protocol: c.protocol || 'tcp', action: 'deny',
+        comment: `webux: block outbound to ${c.dst_ip}:${c.dst_port}`,
+      }],
+    };
+    blockResult = null;
+  }
+
+  async function confirmBlock() {
+    if (!blockModal) return;
+    blocking = true; blockResult = null;
+    let lastCmd = '';
+    try {
+      for (const rule of blockModal.rules) {
+        const res = await fetch('/api/firewall/rules', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(rule),
+        });
+        if (!res.ok) {
+          const e = await res.text();
+          throw new Error(e || `HTTP ${res.status}`);
+        }
+        const d = await res.json();
+        lastCmd = d.cli_cmd ?? lastCmd;
+      }
+      blockResult = { ok: true, msg: `${blockModal.rules.length} rule${blockModal.rules.length > 1 ? 's' : ''} added. Last: ${lastCmd}` };
+    } catch(e: any) {
+      blockResult = { ok: false, msg: e.message ?? 'Failed to add firewall rule' };
+    } finally {
+      blocking = false;
+    }
+  }
 
   // ── Data loading ───────────────────────────────────────────────────────────
   async function loadAll() {
@@ -407,8 +473,24 @@
             <tbody>
               {#each connections as c}
                 <tr>
-                  <td><span class="process-name">{c.src_process}</span></td>
-                  <td class="mono">{c.dst_ip}</td>
+                  <td>
+                    <div class="cell-with-action">
+                      <span class="process-name">{c.src_process}</span>
+                      <button class="block-btn" title="Block all outbound connections for {c.src_process}"
+                        onclick={(e) => { e.stopPropagation(); openBlockProcess(c.src_process); }}>
+                        ⛔ Block process
+                      </button>
+                    </div>
+                  </td>
+                  <td class="mono">
+                    <div class="cell-with-action">
+                      <span>{c.dst_ip}</span>
+                      <button class="block-btn" title="Block outbound to {c.dst_ip}:{c.dst_port}"
+                        onclick={(e) => { e.stopPropagation(); openBlockDest(c); }}>
+                        ⛔ Block
+                      </button>
+                    </div>
+                  </td>
                   <td class="mono">{c.dst_port}</td>
                   <td>{c.protocol.toUpperCase()}</td>
                   <td>{c.service_hint || '—'}</td>
@@ -420,6 +502,41 @@
               {/each}
             </tbody>
           </table>
+
+          <!-- Block confirmation modal -->
+          {#if blockModal}
+            <div class="block-modal-backdrop" onclick={() => { if (!blocking) blockModal = null; }}>
+              <div class="block-modal" onclick={(e) => e.stopPropagation()}>
+                {#if blockResult}
+                  <div class="block-modal-result" class:ok={blockResult.ok} class:err={!blockResult.ok}>
+                    {blockResult.ok ? '✓' : '✗'} {blockResult.msg}
+                  </div>
+                  <button class="btn btn-ghost" style="margin-top:0.75rem" onclick={() => blockModal = null}>Close</button>
+                {:else}
+                  <h3 class="block-modal-title">
+                    {blockModal.type === 'process'
+                      ? `Block all outbound for "${blockModal.label}"?`
+                      : `Block outbound to ${blockModal.label}?`}
+                  </h3>
+                  <p class="block-modal-sub">
+                    This will add {blockModal.rules.length} firewall rule{blockModal.rules.length > 1 ? 's' : ''}.
+                    The rule{blockModal.rules.length > 1 ? 's' : ''} will also appear on the Firewall page.
+                  </p>
+                  <div class="block-rule-list">
+                    {#each blockModal.rules as rule}
+                      <code class="block-rule-line">deny out → {rule.dst_ip}:{rule.port}/{rule.protocol}</code>
+                    {/each}
+                  </div>
+                  <div class="block-modal-actions">
+                    <button class="btn btn-danger" onclick={confirmBlock} disabled={blocking}>
+                      {blocking ? 'Adding rules…' : 'Confirm block'}
+                    </button>
+                    <button class="btn btn-ghost" onclick={() => blockModal = null} disabled={blocking}>Cancel</button>
+                  </div>
+                {/if}
+              </div>
+            </div>
+          {/if}
         </div>
       {/if}
     </div>
@@ -520,11 +637,12 @@
       {/if}
     </div>
   {/if}
+  <CLIEchoPane context="firewall" />
 </div>
 
 <style>
 /* ── Layout ── */
-.page { padding: 1.5rem 2rem; max-width: 1400px; }
+.page { padding: 1.5rem 2rem 220px; max-width: 1400px; }
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 1.5rem; gap: 1rem; }
 .header-left { display: flex; flex-direction: column; gap: 0.25rem; }
 .header-right { display: flex; align-items: center; gap: 0.75rem; flex-shrink: 0; }
@@ -705,4 +823,44 @@
 
 /* ── Utilities ── */
 .mono { font-family: var(--font-mono); font-size: 0.8rem; }
+
+/* ── Firewall block buttons ── */
+.cell-with-action { display: flex; align-items: center; gap: 0.5rem; }
+.block-btn {
+  font-size: 0.65rem; padding: 1px 6px; border-radius: 3px; cursor: pointer;
+  background: none; border: 1px solid var(--border-subtle);
+  color: var(--text-tertiary); white-space: nowrap;
+  opacity: 0; transition: opacity 0.1s, border-color 0.1s, color 0.1s;
+}
+tr:hover .block-btn { opacity: 1; }
+.block-btn:hover { border-color: var(--red); color: var(--red); }
+
+/* ── Block confirmation modal ── */
+.block-modal-backdrop {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.55);
+  display: flex; align-items: center; justify-content: center; z-index: 1000;
+}
+.block-modal {
+  background: var(--bg-surface); border: 1px solid var(--border-default);
+  border-radius: var(--r-lg); padding: 1.5rem; max-width: 480px; width: 100%;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.35);
+}
+.block-modal-title { font-size: 0.95rem; font-weight: 600; margin: 0 0 0.5rem; color: var(--text-primary); }
+.block-modal-sub { font-size: 0.8rem; color: var(--text-secondary); margin: 0 0 0.75rem; }
+.block-rule-list { display: flex; flex-direction: column; gap: 4px; margin-bottom: 1.25rem; max-height: 180px; overflow-y: auto; }
+.block-rule-line {
+  font-family: var(--font-mono); font-size: 0.72rem; padding: 3px 8px;
+  background: var(--bg-raised); border-radius: 3px; color: var(--red);
+}
+.block-modal-actions { display: flex; gap: 0.5rem; }
+.btn-danger {
+  background: var(--red); color: #fff; border: 1px solid var(--red);
+  padding: 0.4rem 1rem; border-radius: var(--r-sm); cursor: pointer; font-size: 0.82rem;
+}
+.btn-danger:disabled { opacity: 0.6; cursor: not-allowed; }
+.block-modal-result {
+  padding: 0.75rem; border-radius: var(--r-sm); font-size: 0.82rem;
+}
+.block-modal-result.ok { background: var(--green-dim, rgba(34,197,94,0.1)); color: var(--green); }
+.block-modal-result.err { background: rgba(239,68,68,0.1); color: var(--red); }
 </style>

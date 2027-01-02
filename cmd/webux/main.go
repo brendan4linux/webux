@@ -22,6 +22,7 @@ import (
 	"github.com/brendan4linux/webux/internal/db"
 	"github.com/brendan4linux/webux/internal/system"
 	"github.com/brendan4linux/webux/internal/system/hardening"
+	"github.com/brendan4linux/webux/internal/system/processes"
 	"github.com/brendan4linux/webux/internal/system/servicemap"
 	webuxTLS "github.com/brendan4linux/webux/internal/tlsutil"
 	"github.com/brendan4linux/webux/internal/ws"
@@ -89,6 +90,9 @@ func main() {
 	// Start service map watcher — polls conntrack every 30s, writes to SQLite.
 	go servicemap.NewWatcher(database).Run()
 
+	// Start process sampler — snapshots CPU/mem/IO every 30s for the Hogs panel.
+	go processes.NewSampler(database).Run()
+
 	// Ensure JWT secret exists — generate if missing
 	jwtSecret := cfg.Auth.JWTSecret
 	if jwtSecret == "" {
@@ -109,10 +113,12 @@ func main() {
 	}
 
 	authMgr := auth.NewManager(auth.ManagerConfig{
-		JWTSecret:    []byte(jwtSecret),
-		BypassToken:  bypassToken,
-		DB:           database,
-		AllowedUsers: cfg.Auth.AllowedUsers,
+		JWTSecret:           []byte(jwtSecret),
+		BypassToken:         bypassToken,
+		DB:                  database,
+		AllowedUsers:        cfg.Auth.AllowedUsers,
+		SessionTimeoutHours: cfg.Auth.SessionTimeoutHours,
+		RequireLocalLogin:   cfg.Auth.RequireLocalLogin,
 	})
 
 	hostInfo, err := system.Detect()

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"strconv"
 	"strings"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -87,8 +88,9 @@ func NewRouter(cfg RouterConfig) http.Handler {
 		r.Get("/services/{name}/logs", svcH.Logs)
 
 		// Processes
-		procH := handlers.NewProcessesHandler(learnStore)
+		procH := handlers.NewProcessesHandler(learnStore, cfg.DB)
 		r.Get("/processes", procH.List)
+		r.Get("/processes/hogs", procH.Hogs)
 		r.Post("/processes/{pid}/kill", procH.Kill)
 
 		// Health checks
@@ -275,15 +277,47 @@ func NewRouter(cfg RouterConfig) http.Handler {
 			writeJSON(w, map[string]interface{}{"ok": true})
 		})
 		r.Get("/settings/auth", func(w http.ResponseWriter, r *http.Request) {
-			var token string
+			var token, reqLogin, sessTimeout string
 			cfg.DB.QueryRow("SELECT value FROM webux_settings WHERE key='auth.bypass_token'").Scan(&token)
-			writeJSON(w, map[string]interface{}{"bypass_token": token})
+			cfg.DB.QueryRow("SELECT value FROM webux_settings WHERE key='auth.require_local_login'").Scan(&reqLogin)
+			cfg.DB.QueryRow("SELECT value FROM webux_settings WHERE key='auth.session_timeout_hours'").Scan(&sessTimeout)
+
+			// Default require_local_login to true when not explicitly set to false.
+			requireLocalLogin := reqLogin != "false" && reqLogin != "0"
+
+			// Default session timeout to 24 hours.
+			hours := 24
+			if h, err := strconv.Atoi(sessTimeout); err == nil && h > 0 {
+				hours = h
+			}
+
+			writeJSON(w, map[string]interface{}{
+				"bypass_token":          token,
+				"require_local_login":   requireLocalLogin,
+				"session_timeout_hours": hours,
+			})
 		})
 		r.Put("/settings/auth", func(w http.ResponseWriter, r *http.Request) {
-			var body struct{ BypassToken string `json:"bypass_token"` }
+			var body struct {
+				BypassToken         string `json:"bypass_token"`
+				RequireLocalLogin   *bool  `json:"require_local_login"`
+				SessionTimeoutHours *int   `json:"session_timeout_hours"`
+			}
 			json.NewDecoder(r.Body).Decode(&body)
 			cfg.DB.Exec(`INSERT INTO webux_settings (key,value) VALUES ('auth.bypass_token',?)
 				ON CONFLICT(key) DO UPDATE SET value=excluded.value`, body.BypassToken)
+			if body.RequireLocalLogin != nil {
+				val := "true"
+				if !*body.RequireLocalLogin {
+					val = "false"
+				}
+				cfg.DB.Exec(`INSERT INTO webux_settings (key,value) VALUES ('auth.require_local_login',?)
+					ON CONFLICT(key) DO UPDATE SET value=excluded.value`, val)
+			}
+			if body.SessionTimeoutHours != nil && *body.SessionTimeoutHours > 0 {
+				cfg.DB.Exec(`INSERT INTO webux_settings (key,value) VALUES ('auth.session_timeout_hours',?)
+					ON CONFLICT(key) DO UPDATE SET value=excluded.value`, strconv.Itoa(*body.SessionTimeoutHours))
+			}
 			writeJSON(w, map[string]interface{}{"ok": true})
 		})
 
