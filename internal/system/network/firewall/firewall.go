@@ -435,6 +435,26 @@ func verdict(action string) string {
 	}
 }
 
+// nftEnsureChain ensures that the given nftables base chain exists,
+// creating the table and chain if needed. "already exists" is treated
+// as success so the call is safe to make before every rule insertion.
+func nftEnsureChain(tableFamily, table, chain string) error {
+	// Create table — ignore "already exists".
+	execPrivileged("nft", "add", "table", tableFamily, table) //nolint:errcheck
+
+	// hook name == chain name for the standard netfilter chains.
+	out, err := execPrivileged("nft", "add", "chain", tableFamily, table, chain,
+		"{", "type", "filter", "hook", chain, "priority", "0", ";", "policy", "accept", ";", "}")
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if strings.Contains(msg, "already exists") || strings.Contains(msg, "File exists") {
+			return nil
+		}
+		return fmt.Errorf("nft ensure chain %s %s %s: %s", tableFamily, table, chain, msg)
+	}
+	return nil
+}
+
 func (m *Manager) nftAdd(rule Rule) (string, error) {
 	proto := strings.ToLower(rule.Protocol)
 	if proto == "" {
@@ -480,6 +500,12 @@ func (m *Manager) nftAdd(rule Rule) (string, error) {
 
 	if rule.Port != "" && !nftPortRe.MatchString(rule.Port) {
 		return "", fmt.Errorf("nft: invalid port %q", rule.Port)
+	}
+
+	// Ensure the target table+chain exist before inserting — nftables starts
+	// empty on Arch/CachyOS and the chain must be present as a base chain.
+	if err := nftEnsureChain(tableFamily, table, chain); err != nil {
+		return "", err
 	}
 
 	// Build structured argv — no shell involved
