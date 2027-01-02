@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // execPrivileged runs a firewall-modifying command.
@@ -64,7 +65,20 @@ type Status struct {
 
 // Manager detects and operates the active firewall.
 type Manager struct {
+	mu      sync.RWMutex
 	backend Backend
+}
+
+func (m *Manager) getBackend() Backend {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.backend
+}
+
+func (m *Manager) setBackend(b Backend) {
+	m.mu.Lock()
+	m.backend = b
+	m.mu.Unlock()
 }
 
 // NewManager detects the active firewall backend.
@@ -77,6 +91,17 @@ func detectBackend() Backend {
 	if commandExists("ufw") {
 		out, err := exec.Command("ufw", "status").Output()
 		if err == nil && strings.Contains(string(out), "Status: active") {
+			// On Arch/CachyOS, UFW wraps nftables. Detect this by checking
+			// whether the live nftables ruleset already contains UFW chains.
+			// If so, prefer nftables directly — UFW's write path is often
+			// blocked by AppArmor even as root on these systems.
+			if commandExists("nft") {
+				if nftOut, nftErr := exec.Command("nft", "list", "ruleset").Output(); nftErr == nil {
+					if strings.Contains(string(nftOut), "ufw") {
+						return BackendNFTables
+					}
+				}
+			}
 			return BackendUFW
 		}
 		// UFW installed but inactive — still use it as the interface
@@ -99,7 +124,7 @@ func detectBackend() Backend {
 
 // GetStatus returns the complete firewall status and all rules.
 func (m *Manager) GetStatus() (*Status, error) {
-	switch m.backend {
+	switch m.getBackend() {
 	case BackendUFW:
 		return m.ufwStatus()
 	case BackendNFTables:
@@ -113,18 +138,27 @@ func (m *Manager) GetStatus() (*Status, error) {
 
 // AddRule adds a firewall rule. Returns the CLI equivalent.
 func (m *Manager) AddRule(rule Rule) (string, error) {
-	switch m.backend {
+	switch m.getBackend() {
 	case BackendUFW:
 		cmd, err := m.ufwAllow(rule)
 		if err != nil {
 			// UFW can fail on Arch/CachyOS even as root (AppArmor restricts
 			// Python writing /etc/ufw/user.rules). Fall through to nftables or
 			// iptables if available — on Arch, UFW wraps nftables anyway.
+			// Also switch the Manager's backend so GetStatus() picks up the rules.
 			if commandExists("nft") {
-				return m.nftAdd(rule)
+				cmd, err = m.nftAdd(rule)
+				if err == nil {
+					m.setBackend(BackendNFTables)
+				}
+				return cmd, err
 			}
 			if commandExists("iptables") {
-				return m.iptablesAdd(rule)
+				cmd, err = m.iptablesAdd(rule)
+				if err == nil {
+					m.setBackend(BackendIPTables)
+				}
+				return cmd, err
 			}
 		}
 		return cmd, err
@@ -139,7 +173,7 @@ func (m *Manager) AddRule(rule Rule) (string, error) {
 
 // DeleteRule removes a rule by its ID. Returns the CLI equivalent.
 func (m *Manager) DeleteRule(id string) (string, error) {
-	switch m.backend {
+	switch m.getBackend() {
 	case BackendUFW:
 		cmd := fmt.Sprintf("ufw delete %s", id)
 		if out, err := execPrivileged("ufw", "delete", id); err != nil {
@@ -180,7 +214,7 @@ func (m *Manager) DeleteRule(id string) (string, error) {
 
 // Enable activates the firewall. Returns the CLI equivalent.
 func (m *Manager) Enable() (string, error) {
-	switch m.backend {
+	switch m.getBackend() {
 	case BackendUFW:
 		if out, err := execPrivileged("ufw", "--force", "enable"); err != nil {
 			if msg := strings.TrimSpace(string(out)); msg != "" {
@@ -190,13 +224,13 @@ func (m *Manager) Enable() (string, error) {
 		}
 		return "ufw --force enable", nil
 	default:
-		return "", fmt.Errorf("enable not supported for %s via webux — manage manually", m.backend)
+		return "", fmt.Errorf("enable not supported for %s via webux — manage manually", m.getBackend())
 	}
 }
 
 // Disable deactivates the firewall. Returns the CLI equivalent.
 func (m *Manager) Disable() (string, error) {
-	switch m.backend {
+	switch m.getBackend() {
 	case BackendUFW:
 		if out, err := execPrivileged("ufw", "disable"); err != nil {
 			if msg := strings.TrimSpace(string(out)); msg != "" {
@@ -206,12 +240,12 @@ func (m *Manager) Disable() (string, error) {
 		}
 		return "ufw disable", nil
 	default:
-		return "", fmt.Errorf("disable not supported for %s via webux — manage manually", m.backend)
+		return "", fmt.Errorf("disable not supported for %s via webux — manage manually", m.getBackend())
 	}
 }
 
 // Backend returns the detected backend name.
-func (m *Manager) Backend() Backend { return m.backend }
+func (m *Manager) Backend() Backend { return m.getBackend() }
 
 // --- UFW --------------------------------------------------------------------
 
@@ -378,6 +412,10 @@ func parseNFTRules(lines []string) []Rule {
 			if len(parts) >= 2 {
 				currentChain = parts[1]
 			}
+		} else if strings.HasPrefix(currentChain, "ufw") {
+			// Skip UFW's internal chains (ufw-before-output, ufw-after-input, etc.)
+			// — they're managed by UFW, not user-added rules.
+			continue
 		} else if strings.Contains(trimmed, "accept") || strings.Contains(trimmed, "drop") ||
 			strings.Contains(trimmed, "reject") || strings.Contains(trimmed, "return") {
 			action := "accept"
